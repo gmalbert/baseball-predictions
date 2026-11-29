@@ -1,16 +1,16 @@
 {
   "meta": {
     "sport": "MLB",
-    "generated_at": "2026-11-28T19:40:38.674854+00:00",
+    "generated_at": "2026-11-29T20:02:34.588840+00:00",
     "model_version": "1.0.0",
     "season": "2026",
     "status": "no_games",
     "tier_definition": "edge-v1",
     "lookahead_days": 0,
-    "source_commit": "b4047be59dfd46266391f7bc738c814a24a5a651",
+    "source_commit": "ea19814441739a889c8eb6f85073f32c4d3f54a5",
     "total_bets": 0,
     "notes": "No games were found on the target date.",
-    "target_date": "2026-11-28",
+    "target_date": "2026-11-29",
     "picks_count": 0
   },
   "bets": []
