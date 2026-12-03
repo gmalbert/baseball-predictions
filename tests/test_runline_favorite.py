@@ -1,55 +1,23 @@
-import sys
-import types
+"""Run-line pricing uses the posted handicap, never odds-sign favorite inference."""
 
-import pandas as pd
+import numpy as np
+import pytest
 
-# Provide a minimal stub for external dependency `statsapi` so tests can import
-# `predictions`/`page_utils` without installing all optional packages.
-sys.modules.setdefault("statsapi", types.ModuleType("statsapi"))
-
-from predictions import _build_game_recs
+from src.models.market_variants import price_full_game
+from src.models.score_distribution import ScoreDistribution
 
 
-def test_runline_favorite_from_moneyline_away_favorite():
-    g = {"home_name": "San Francisco Giants", "away_name": "New York Yankees"}
-    espn_game = {"ml_home": "+113", "ml_away": "-136", "spread_home": "+100", "spread_away": "-120"}
-    recs = _build_game_recs(g, espn_game, {}, pd.DataFrame())
-    assert "rl" in recs
-    assert recs["rl"]["away"]["pick"] == "Yankees −1.5"
-    assert recs["rl"]["home"]["pick"] == "Giants +1.5"
-
-
-def test_runline_favorite_from_moneyline_home_favorite():
-    g = {"home_name": "Los Angeles Dodgers", "away_name": "Arizona Diamondbacks"}
-    espn_game = {"ml_home": "-150", "ml_away": "+120", "spread_home": "-120", "spread_away": "+100"}
-    recs = _build_game_recs(g, espn_game, {}, pd.DataFrame())
-    assert "rl" in recs
-    assert recs["rl"]["home"]["pick"] == "Dodgers −1.5"
-    assert recs["rl"]["away"]["pick"] == "Diamondbacks +1.5"
-
-
-def test_runline_favorite_missing_ml_uses_spread_heuristic():
-    g = {"home_name": "San Francisco Giants", "away_name": "New York Yankees"}
-    espn_game = {"ml_home": None, "ml_away": None, "spread_home": "+130", "spread_away": "-150"}
-    recs = _build_game_recs(g, espn_game, {}, pd.DataFrame())
-    assert "rl" in recs
-    assert recs["rl"]["home"]["pick"] == "Giants −1.5"
-    assert recs["rl"]["away"]["pick"] == "Yankees +1.5"
-
-
-def test_runline_favorite_only_spread_away_minus_one_five():
-    g = {"home_name": "San Francisco Giants", "away_name": "New York Yankees"}
-    espn_game = {"ml_home": None, "ml_away": None, "spread_home": "-150", "spread_away": "+130"}
-    recs = _build_game_recs(g, espn_game, {}, pd.DataFrame())
-    assert "rl" in recs
-    assert recs["rl"]["home"]["pick"] == "Giants +1.5"
-    assert recs["rl"]["away"]["pick"] == "Yankees −1.5"
-
-
-def test_runline_favorite_malformed_ml_falls_back_to_spread():
-    g = {"home_name": "San Francisco Giants", "away_name": "New York Yankees"}
-    espn_game = {"ml_home": "+abc", "ml_away": "-140", "spread_home": "+120", "spread_away": "-130"}
-    recs = _build_game_recs(g, espn_game, {}, pd.DataFrame())
-    assert "rl" in recs
-    assert recs["rl"]["home"]["pick"] == "Giants −1.5"
-    assert recs["rl"]["away"]["pick"] == "Yankees +1.5"
+@pytest.mark.parametrize("away,home,home_point,home_cover,away_cover", [
+    (5, 3, 1.5, 0, 1),   # away -1.5 wins by two
+    (4, 3, 1.5, 1, 0),   # away -1.5 loses despite winning the game
+    (3, 5, -1.5, 1, 0),  # home -1.5 wins by two
+    (3, 4, -1.5, 0, 1),  # home -1.5 loses despite winning the game
+    (4, 3, 1.0, 0, 0),   # integer handicap pushes
+])
+def test_actual_score_margin_prices_exact_posted_point(away, home, home_point, home_cover, away_cover):
+    matrix = np.zeros((7, 7))
+    matrix[away, home] = 1
+    priced = price_full_game(ScoreDistribution(matrix, final_game=True), run_line=home_point)
+    run_line = priced["run_line_full_game"]
+    assert (run_line.home, run_line.away) == (home_cover, away_cover)
+    assert run_line.push == 1 - home_cover - away_cover

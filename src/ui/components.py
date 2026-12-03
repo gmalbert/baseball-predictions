@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import html
-from datetime import datetime
+import math
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -15,13 +16,22 @@ def dataframe_height(
 
 
 def freshness_label(age_seconds: float | None) -> tuple[str, str]:
-    if age_seconds is None:
+    if age_seconds is None or not math.isfinite(age_seconds):
         return "Missing", "red"
+    if age_seconds < 0:
+        return "Future observation", "red"
     if age_seconds <= 180:
         return "Fresh", "green"
     if age_seconds <= 900:
         return "Aging", "orange"
     return "Stale", "red"
+
+
+def baseball_date(now: datetime | None = None, timezone_name: str = "America/New_York") -> date:
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        raise ValueError("Baseball-day timestamps must be timezone aware")
+    return current.astimezone(ZoneInfo(timezone_name)).date()
 
 
 def safe_text(value: object) -> str:

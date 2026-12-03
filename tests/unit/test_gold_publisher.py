@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -10,7 +10,15 @@ import pandas as pd
 import pytest
 
 from src.contracts.domain import Decision, Prediction, Quote, Selection
+from src.decisions.policy import Policy, evaluate
+from src.features.snapshots import build_game_snapshot_rows
 from src.pipelines.gold_publisher import publish_gold_artifacts
+from src.pipelines.releases import current_release
+
+
+def read_gold(root: Path, name: str) -> pd.DataFrame:
+    return current_release(root).read_table(name)
+
 
 NOW = datetime(2026, 8, 10, 16, tzinfo=UTC)
 
@@ -99,9 +107,10 @@ def _observations() -> dict[str, pd.DataFrame]:
 
 
 def _prediction() -> Prediction:
+    snapshot = build_game_snapshot_rows(GAMES, _observations(), as_of=NOW)[0]
     return Prediction(
         prediction_id="pred-1",
-        snapshot_id="snap-1",
+        snapshot_id=snapshot.snapshot_id,
         game_id="g1",
         model_run_id="m1",
         market_id="moneyline_full_game",
@@ -111,7 +120,7 @@ def _prediction() -> Prediction:
         probability_low=0.58,
         probability_high=0.66,
         predicted_at=NOW,
-        feature_row_hash="h",
+        feature_row_hash=snapshot.row_hash,
     )
 
 
@@ -128,24 +137,8 @@ def _quote() -> Quote:
 
 
 def _decision() -> Decision:
-    return Decision(
-        decision_id="d1",
-        prediction_id="pred-1",
-        quote_id="q1",
-        game_id="g1",
-        market_id="moneyline_full_game",
-        selection=Selection.AWAY,
-        decided_at=NOW,
-        market_probability=0.52,
-        fair_probability=0.62,
-        break_even_probability=0.52,
-        edge=0.10,
-        expected_value=0.10,
-        recommended_stake=Decimal("0"),
-        bankroll_before=Decimal("1000"),
-        policy_version="conservative_v1",
-        action="abstain",
-        reason_codes=("stale_quote",),
+    return evaluate(
+        _prediction(), _quote(), bankroll=Decimal("1000"), decided_at=NOW, policy=Policy(min_ev=1.0)
     )
 
 
@@ -158,29 +151,25 @@ def test_publish_writes_all_four_artifacts(tmp_path: Path) -> None:
     )
     assert result.status == "published"
     assert result.distributions == 1
-    assert (tmp_path / "game_distributions.parquet").is_file()
-    assert (tmp_path / "bullpen_availability.parquet").is_file()
-    assert (tmp_path / "lineup_scenarios.parquet").is_file()
-    assert (tmp_path / "eligibility.parquet").is_file()
+    release = current_release(tmp_path)
+    assert result.release_id == release.release_id
+    release.verify()
+    assert len(release.manifest["files"]) == 9
 
-    distributions = pd.read_parquet(tmp_path / "game_distributions.parquet")
+    distributions = read_gold(tmp_path, "game_distributions.parquet")
     assert len(distributions) == 1
     row = distributions.iloc[0]
-    # Coherent: home + away + tie = 1
-    assert abs(row["home_moneyline"] + row["away_moneyline"] + row["tie_probability"] - 1.0) < 1e-6
-    # Over/under/push at 9 reconcile
-    assert (
-        abs(
-            row["over_probability_9"] + row["under_probability_9"] + row["push_probability_9"] - 1.0
-        )
-        < 1e-6
-    )
+    # Missing matchup inputs no longer fabricate league-average forecasts.
+    assert row["status"] == "blocked"
+    assert row["reason_codes"] == "missing_matchup_model"
+    assert bool(row["research_only"])
+    assert "home_moneyline" not in distributions
 
-    bullpen = pd.read_parquet(tmp_path / "bullpen_availability.parquet")
+    bullpen = read_gold(tmp_path, "bullpen_availability.parquet")
     assert not bullpen.empty
     assert "team_id" in bullpen
 
-    lineups = pd.read_parquet(tmp_path / "lineup_scenarios.parquet")
+    lineups = read_gold(tmp_path, "lineup_scenarios.parquet")
     assert len(lineups) == 1
     assert lineups.iloc[0]["lineup_status"] == "confirmed"
 
@@ -196,9 +185,9 @@ def test_publish_eligibility_includes_abstention_reasons(tmp_path: Path) -> None
         decisions=[_decision()],
     )
     assert result.eligibility == 1
-    eligibility = pd.read_parquet(tmp_path / "eligibility.parquet")
+    eligibility = read_gold(tmp_path, "eligibility.parquet")
     assert bool(eligibility.iloc[0]["eligible"]) is False
-    assert "stale_quote" in eligibility.iloc[0]["reason_codes"]
+    assert "ev_below_minimum" in eligibility.iloc[0]["reason_codes"]
 
 
 def test_publish_blocks_on_no_games(tmp_path: Path) -> None:
@@ -230,14 +219,12 @@ def test_publish_is_deterministic(tmp_path: Path) -> None:
         games=GAMES, observations=_observations(), gold_root=tmp_path / "b", as_of=NOW
     )
     assert first.status == second.status == "published"
-    a = pd.read_parquet(tmp_path / "a" / "game_distributions.parquet")
-    b = pd.read_parquet(tmp_path / "b" / "game_distributions.parquet")
+    a = read_gold(tmp_path / "a", "game_distributions.parquet")
+    b = read_gold(tmp_path / "b", "game_distributions.parquet")
     pd.testing.assert_frame_equal(a, b)
 
 
 def test_publish_writes_run_manifest(tmp_path: Path) -> None:
-    import json
-
     result = publish_gold_artifacts(
         games=GAMES,
         observations=_observations(),
@@ -245,9 +232,7 @@ def test_publish_writes_run_manifest(tmp_path: Path) -> None:
         as_of=NOW,
     )
     assert result.status == "published"
-    manifest_path = tmp_path / "run_manifest.json"
-    assert manifest_path.is_file()
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = current_release(tmp_path).metadata
     assert manifest["status"] == "published"
     assert manifest["target_date"] == "2026-08-10"
     assert manifest["stage"] == "gold_publish"
@@ -264,3 +249,60 @@ def test_publish_writes_run_manifest(tmp_path: Path) -> None:
     } <= sources
     for row in manifest["sources"]:
         assert row["available"] is True or row["rows"] == 0
+
+
+@pytest.mark.parametrize("invalid", ["snapshot", "economics", "future_quote", "duplicate"])
+def test_invalid_contract_graph_preserves_previous_release(tmp_path, invalid):
+    first = publish_gold_artifacts(
+        games=GAMES, observations=_observations(), gold_root=tmp_path, as_of=NOW
+    )
+    prediction, quote, decision = _prediction(), _quote(), _decision()
+    predictions = [prediction]
+    if invalid == "snapshot":
+        predictions = [prediction.model_copy(update={"feature_row_hash": "wrong"})]
+    elif invalid == "economics":
+        decision = decision.model_copy(update={"expected_value": 10.0})
+    elif invalid == "future_quote":
+        from datetime import timedelta
+
+        quote = quote.model_copy(update={"observed_at": NOW + timedelta(seconds=1)})
+    else:
+        predictions.append(prediction)
+    with pytest.raises(ValueError):
+        publish_gold_artifacts(
+            games=GAMES,
+            observations=_observations(),
+            gold_root=tmp_path,
+            as_of=NOW,
+            predictions=predictions,
+            quotes=[quote],
+            decisions=[decision],
+        )
+    assert current_release(tmp_path).release_id == first.release_id
+
+
+def test_publisher_uses_baseball_day_and_accepts_explicit_schedule_date(tmp_path):
+    instant = datetime(2026, 8, 11, 1, tzinfo=UTC)
+    publish_gold_artifacts(
+        games=GAMES, observations=_observations(), gold_root=tmp_path, as_of=instant
+    )
+    assert current_release(tmp_path).metadata["target_date"] == "2026-08-10"
+    publish_gold_artifacts(
+        games=GAMES,
+        observations=_observations(),
+        gold_root=tmp_path,
+        as_of=instant,
+        target_date=date(2026, 8, 11),
+    )
+    assert current_release(tmp_path).metadata["target_date"] == "2026-08-11"
+
+
+def test_snapshot_identity_changes_when_same_cutoff_content_is_corrected():
+    original = build_game_snapshot_rows(GAMES, _observations(), as_of=NOW)[0]
+    observations = _observations()
+    observations["lineup_snapshot"]["talent_mean"] = 0.45
+    revised = build_game_snapshot_rows(GAMES, observations, as_of=NOW)[0]
+    assert original.features != revised.features
+    assert original.row_hash != revised.row_hash
+    assert original.snapshot_id != revised.snapshot_id
+    assert build_game_snapshot_rows(GAMES, _observations(), as_of=NOW)[0] == original

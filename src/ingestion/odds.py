@@ -10,6 +10,7 @@ import requests
 from src.contracts.domain import stable_id
 from src.ingestion.base import RetrievedPayload
 from src.ingestion.raw_store import RawStore
+from src.markets.pricing import coerce_american_price
 from src.normalization.odds import normalize_quote
 
 from .config import config
@@ -113,6 +114,16 @@ def fetch_current_odds(
 
     df = pd.DataFrame(rows)
 
+    # Zero/off-board prices are provider sentinels, not American odds.  Drop
+    # them before archiving or aggregating so one bad quote cannot abort the
+    # full daily run or create a fabricated implied probability.
+    if not df.empty:
+        valid_prices = df["outcome_price"].map(coerce_american_price).notna()
+        dropped = int((~valid_prices).sum())
+        if dropped:
+            print(f"Dropped {dropped} invalid/off-board odds quotes")
+        df = df.loc[valid_prices].copy()
+
     # Save with timestamp
     ts = datetime.now().strftime("%Y%m%d_%H%M")
     outpath = config.raw_dir / "odds" / f"odds_{ts}.csv"
@@ -164,7 +175,11 @@ def get_consensus_line(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df.copy()
     work = df.copy()
-    work["decimal_price"] = work["outcome_price"].map(lambda value: american_to_decimal(int(value)))
+    work["outcome_price"] = work["outcome_price"].map(coerce_american_price)
+    work = work[work["outcome_price"].notna()].copy()
+    if work.empty:
+        return work
+    work["decimal_price"] = work["outcome_price"].map(american_to_decimal)
     work["implied_probability"] = 1.0 / work["decimal_price"]
     work["outcome_point"] = pd.to_numeric(work["outcome_point"], errors="coerce")
     point_sentinel = -9_999_999.0

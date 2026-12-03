@@ -56,12 +56,14 @@ def get_dataframe_height(df, row_height=35, header_height=38, padding=2, max_hei
 with tab_history:
     st.subheader("Pick History")
     st.markdown(
-        "Backtest history for all modeled picks. "
-        "Once the daily pipeline runs, live picks will appear here automatically."
+        "Verified paper and executed records will appear here after journal integration. "
+        "Historical predictions alone do not establish an executed result."
     )
 
     if _bt is None:
-        st.info("No pick history yet. Run the daily pipeline or backtest scripts to populate data.")
+        st.info(
+            "No verified decision and execution history is available. Legacy surrogate-price backtests are withheld."
+        )
     else:
         _hist_rows: list[dict] = []
         for _model_name, _bt_result in _bt.items():
@@ -198,7 +200,9 @@ with tab_perf:
     st.markdown("Backtest-derived profitability metrics.")
 
     if _bt is None:
-        st.info("No model performance data yet. Run the backtest scripts to populate data.")
+        st.info(
+            "Profitability is unavailable until decisions are matched to actual prices and settlements."
+        )
     else:
         st.markdown("### Leaderboard")
         _lb_rows = [_btr.summary() for _btr in _bt.values()]

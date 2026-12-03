@@ -22,6 +22,7 @@ from src.models.manifest import FeatureSpec, ModelManifest, sha256_file, write_m
 class ChronologicalPartition:
     train: pd.Index
     calibration: pd.Index
+    calibration_selection: pd.Index
     final_test: pd.Index
 
 
@@ -35,21 +36,29 @@ def chronological_partition(
 ) -> ChronologicalPartition:
     if not 0 < calibration_fraction < 1 or not 0 < final_test_fraction < 1:
         raise ValueError("Fractions must be in (0, 1)")
+    if embargo_days < 0 or not frame.index.is_unique:
+        raise ValueError("Require a unique row index and nonnegative embargo")
     ordered = frame.sort_values(date_col)
-    dates = pd.to_datetime(ordered[date_col], utc=True)
+    # Keep a whole game date in one role, including multiple PA/game rows.
+    dates = pd.to_datetime(ordered[date_col], utc=True).dt.floor("D")
+    if dates.isna().any():
+        raise ValueError("Training dates cannot be missing")
     final_position = int(len(ordered) * (1 - final_test_fraction))
     calibration_position = int(len(ordered) * (1 - final_test_fraction - calibration_fraction))
+    selection_position = int(len(ordered) * (1 - final_test_fraction - calibration_fraction / 2))
     if calibration_position <= 0 or final_position <= calibration_position:
         raise ValueError("Insufficient rows for chronological partitions")
     calibration_start = dates.iloc[calibration_position]
+    selection_start = dates.iloc[selection_position]
     final_start = dates.iloc[final_position]
     embargo = timedelta(days=embargo_days)
     train = ordered.index[dates < calibration_start - embargo]
-    calibration = ordered.index[(dates >= calibration_start) & (dates < final_start - embargo)]
+    calibration = ordered.index[(dates >= calibration_start) & (dates < selection_start - embargo)]
+    selection = ordered.index[(dates >= selection_start) & (dates < final_start - embargo)]
     final_test = ordered.index[dates >= final_start]
-    if min(len(train), len(calibration), len(final_test)) == 0:
+    if min(len(train), len(calibration), len(selection), len(final_test)) == 0:
         raise ValueError("Chronological partition produced an empty split")
-    return ChronologicalPartition(train, calibration, final_test)
+    return ChronologicalPartition(train, calibration, selection, final_test)
 
 
 @dataclass(frozen=True)
@@ -71,7 +80,7 @@ def _calibrate(candidate: CalibrationCandidate, probabilities: np.ndarray) -> np
 def _metrics(target: np.ndarray, probability: np.ndarray) -> dict[str, float]:
     values = {
         "brier": float(brier_score_loss(target, probability)),
-        "log_loss": float(log_loss(target, probability)),
+        "log_loss": float(log_loss(target, probability, labels=[0, 1])),
     }
     if len(np.unique(target)) > 1:
         values["roc_auc"] = float(roc_auc_score(target, probability))
@@ -107,7 +116,12 @@ def train_calibrated_bundle(
         :, 1
     ]
     candidates = fit_calibration_candidates(
-        raw_calibration, frame.loc[partition.calibration, target_column].to_numpy()
+        raw_calibration,
+        frame.loc[partition.calibration, target_column].to_numpy(),
+        selection_probabilities=estimator.predict_proba(
+            frame.loc[partition.calibration_selection, feature_columns]
+        )[:, 1],
+        selection_targets=frame.loc[partition.calibration_selection, target_column].to_numpy(),
     )
     selected = candidates[0]
     raw_test = estimator.predict_proba(frame.loc[partition.final_test, feature_columns])[:, 1]
@@ -152,10 +166,15 @@ def train_calibrated_bundle(
         source_commit=source_commit,
         random_seed=42,
         validation_definition={
-            "kind": "chronological_fit_calibration_final_test",
+            "kind": "chronological_model_fit_calibrator_fit_selection_final_test",
             "calibration_fraction": 0.15,
             "final_test_fraction": 0.15,
             "embargo_days": 1,
+            "calibrator_fit_rows": len(partition.calibration),
+            "calibrator_selection_rows": len(partition.calibration_selection),
+            "selection_scores": {
+                c.name: {"log_loss": c.log_loss, "brier": c.brier} for c in candidates
+            },
         },
         training_start=str(pd.to_datetime(frame.loc[partition.train, date_column]).min().date()),
         training_end=str(pd.to_datetime(frame.loc[partition.train, date_column]).max().date()),

@@ -435,12 +435,12 @@ def _format_picks(df: pd.DataFrame, pick_type: str) -> list[dict]:
         probability = d.get("pick_prob")
         if probability is None:
             probability = d.get("pred_home_win_prob") or d.get("pred_cover_prob") or 0
-        price = d.get("price_american")
+        from src.markets.pricing import american_to_decimal, coerce_american_price, expected_value
+
+        price = coerce_american_price(d.get("price_american"))
         edge = d.get("edge")
         selected_ev = None
-        if pd.notna(price) and pd.notna(probability):
-            from src.markets.pricing import american_to_decimal, expected_value
-
+        if price is not None and pd.notna(probability):
             selected_ev = expected_value(float(probability), american_to_decimal(int(price)))
         picks.append(
             {
@@ -454,7 +454,7 @@ def _format_picks(df: pd.DataFrame, pick_type: str) -> list[dict]:
                 "confidence_score": round(float(probability), 3),
                 "edge": round(float(edge), 3) if pd.notna(edge) else None,
                 "expected_value": round(float(selected_ev), 4) if selected_ev is not None else None,
-                "odds": int(price) if pd.notna(price) else None,
+                "odds": price,
                 "line": float(d.get("point")) if pd.notna(d.get("point")) else None,
                 "book": d.get("bookmaker_id") or d.get("book") or "consensus",
                 "quote_time": d.get("quote_time"),

@@ -10,26 +10,33 @@ four gold parquets the pages read:
 - ``lineup_scenarios.parquet`` — projected/confirmed lineup rows.
 - ``eligibility.parquet`` — per-selection eligibility/abstention reasons.
 
-Missing observations produce an explicit empty/blocked state, never
-fabricated probabilities.  Writes are atomic (temp + rename) so a failed run
-never leaves a half-published gold set.
+Missing observations/models produce explicit blocked rows, never neutral
+probabilities masquerading as matchup forecasts. One immutable bundle and
+an atomically replaced current.json pointer publish the complete release.
 """
 
 from __future__ import annotations
 
-import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
+from src.api.decision_view import DecisionView, contract_table, validate_contract_graph
 from src.contracts.domain import Decision, Prediction, Quote, stable_id
 from src.features.builders import BullpenAvailabilityBuilder, PitcherAvailabilityBuilder
 from src.features.snapshots import build_game_snapshot_rows
-from src.models.game_simulator import FixedOutcomeModel, simulate_score_distribution
-from src.models.prop_coherence import outcome_mix_from_rates
+from src.models.game_simulator import (
+    FixedOutcomeModel,
+    GameRoster,
+    GameRules,
+    OutcomeModel,
+    simulate_score_distribution,
+)
+from src.pipelines.releases import publish_release
 
 GOLD_SUBDIRS = (
     "game_distributions.parquet",
@@ -47,13 +54,30 @@ class PublishResult:
     eligibility: int
     status: str  # "published" | "blocked"
     reason: str = ""
+    release_id: str | None = None
 
 
-def _atomic_write(frame: pd.DataFrame, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    frame.to_parquet(temporary, index=False)
-    os.replace(temporary, path)
+@dataclass(frozen=True)
+class MatchupForecastInput:
+    model: OutcomeModel
+    roster: GameRoster
+    rules: GameRules
+    model_run_id: str
+    snapshot_id: str
+    feature_row_hash: str
+    feature_max_available_at: datetime
+    model_training_end: datetime
+    # Candidates remain research-only until the separate promotion/evaluation
+    # gates are wired. A user-supplied boolean cannot assert model validation.
+
+    def validate(self, as_of: datetime) -> None:
+        if isinstance(self.model, FixedOutcomeModel):
+            raise ValueError("Neutral baselines cannot publish matchup forecasts")
+        if not all((self.model_run_id, self.snapshot_id, self.feature_row_hash)):
+            raise ValueError("Forecast provenance is required")
+        for timestamp in (self.feature_max_available_at, self.model_training_end):
+            if timestamp.tzinfo is None or timestamp > as_of:
+                raise ValueError("Future or timezone-naive forecast inputs")
 
 
 def _game_distribution_rows(
@@ -62,19 +86,29 @@ def _game_distribution_rows(
     as_of: datetime,
     n_simulations: int = 5_000,
     seed: int = 42,
+    model_inputs: dict[str, MatchupForecastInput] | None = None,
 ) -> pd.DataFrame:
-    """Simulate a coherent joint distribution per game from a league-average
-    outcome mix.  Real deployments pass per-game outcome mixes from the PA
-    model; the default is a neutral mix."""
+    """Simulate real per-game inputs; missing models publish blocked rows."""
     rows = []
-    model = FixedOutcomeModel(
-        outcome_mix_from_rates(hits_rate=0.21, hr_rate=0.029, walk_rate=0.085, strikeout_rate=0.22)
-    )
-    for index, game in enumerate(games.to_dict("records")):
+    for game in games.to_dict("records"):
+        inputs = (model_inputs or {}).get(str(game["game_id"]))
+        base = {
+            "game_id": game["game_id"],
+            "away_team_id": game.get("away_team_id"),
+            "home_team_id": game.get("home_team_id"),
+            "as_of_time": as_of.isoformat(),
+            "research_only": True,
+        }
+        if inputs is None:
+            rows.append({**base, "status": "blocked", "reason_codes": "missing_matchup_model"})
+            continue
+        inputs.validate(as_of)
         distribution = simulate_score_distribution(
-            model=model,
+            model=inputs.model,
+            roster=inputs.roster,
+            rules=inputs.rules,
             n_simulations=n_simulations,
-            seed=seed + index,
+            seed=seed,
         )
         home, away = distribution.home_moneyline(), distribution.away_moneyline()
         over9, under9, push9 = distribution.total_probabilities(9.0)
@@ -83,6 +117,15 @@ def _game_distribution_rows(
         expected_total = float(((away_idx + home_idx) * distribution.matrix).sum())
         rows.append(
             {
+                **base,
+                "status": "research",
+                "reason_codes": "model_not_promoted",
+                "model_run_id": inputs.model_run_id,
+                "snapshot_id": inputs.snapshot_id,
+                "feature_row_hash": inputs.feature_row_hash,
+                "feature_max_available_at": inputs.feature_max_available_at.isoformat(),
+                "model_training_end": inputs.model_training_end.isoformat(),
+                "ruleset_id": inputs.rules.ruleset_id,
                 "game_id": game["game_id"],
                 "away_team_id": game.get("away_team_id"),
                 "home_team_id": game.get("home_team_id"),
@@ -225,6 +268,7 @@ def _run_manifest(
     *,
     gold_root: Path,
     as_of: datetime,
+    target_date: date,
     result: PublishResult,
     distributions: pd.DataFrame,
     bullpen: pd.DataFrame,
@@ -248,7 +292,7 @@ def _run_manifest(
     ]
     return {
         "status": result.status,
-        "target_date": as_of.date().isoformat(),
+        "target_date": target_date.isoformat(),
         "run_id": stable_id("gold", as_of.isoformat()),
         "as_of_time": as_of.isoformat(),
         "stage": "gold_publish",
@@ -262,25 +306,18 @@ def _run_manifest(
     }
 
 
-def write_run_manifest(gold_root: Path, manifest: dict[str, object]) -> None:
-    import json
-
-    target = gold_root / "run_manifest.json"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(temporary, target)
-
-
 def publish_gold_artifacts(
     *,
     games: pd.DataFrame,
     observations: dict[str, pd.DataFrame],
     gold_root: Path,
     as_of: datetime,
+    target_date: date | None = None,
     predictions: list[Prediction] | None = None,
     quotes: list[Quote] | None = None,
     decisions: list[Decision] | None = None,
+    model_inputs: dict[str, MatchupForecastInput] | None = None,
+    n_simulations: int = 5_000,
 ) -> PublishResult:
     """Build and atomically write the four gold artifacts.
 
@@ -291,6 +328,10 @@ def publish_gold_artifacts(
     """
     if as_of.tzinfo is None:
         raise ValueError("as_of must be timezone-aware")
+    if target_date is None:
+        target_date = as_of.astimezone(ZoneInfo("America/New_York")).date()
+    if type(target_date) is not date:
+        raise ValueError("target_date must be a baseball calendar date")
     required_games = {"game_id", "home_team_id", "away_team_id"}
     if missing := required_games - set(games):
         raise KeyError(f"Games missing columns: {sorted(missing)}")
@@ -298,17 +339,46 @@ def publish_gold_artifacts(
         return PublishResult(0, 0, 0, 0, status="blocked", reason="no_games")
 
     # Build game snapshots first; fail closed if observation frames are missing.
-    build_game_snapshot_rows(games, observations, as_of=as_of)
+    snapshots = build_game_snapshot_rows(games, observations, as_of=as_of)
+    validate_contract_graph(
+        games, snapshots, predictions or [], quotes or [], decisions or [], cutoff=as_of
+    )
+    snapshot_by_game = {snapshot.game_id: snapshot for snapshot in snapshots}
+    for game_id, inputs in (model_inputs or {}).items():
+        inputs.validate(as_of)
+        snapshot = snapshot_by_game.get(game_id)
+        if snapshot is None or (inputs.snapshot_id, inputs.feature_row_hash) != (
+            snapshot.snapshot_id,
+            snapshot.row_hash,
+        ):
+            raise ValueError(
+                "Matchup model snapshot identity/hash differs from the published snapshot"
+            )
+        if snapshot.source_watermarks and inputs.feature_max_available_at < max(
+            snapshot.source_watermarks.values()
+        ):
+            raise ValueError("Matchup model understates feature availability")
+    if any(decision.action == "bet" for decision in (decisions or [])):
+        raise ValueError(
+            "Gold matchup models are not yet promoted; executable decisions are blocked"
+        )
 
-    distributions = _game_distribution_rows(games, as_of=as_of)
+    distributions = _game_distribution_rows(
+        games,
+        as_of=as_of,
+        model_inputs=model_inputs,
+        n_simulations=n_simulations,
+    )
     bullpen = _bullpen_rows(games, observations, as_of=as_of)
     lineups = _lineup_rows(observations)
     eligibility = _eligibility_rows(predictions, quotes, decisions)
-
-    _atomic_write(distributions, gold_root / "game_distributions.parquet")
-    _atomic_write(bullpen, gold_root / "bullpen_availability.parquet")
-    _atomic_write(lineups, gold_root / "lineup_scenarios.parquet")
-    _atomic_write(eligibility, gold_root / "eligibility.parquet")
+    if not eligibility.empty:
+        # Do not release executable decisions based on unavailable/unpromoted
+        # matchup forecasts. Preserve existing policy reasons for inspection.
+        eligibility["eligible"] = False
+        eligibility["reason_codes"] = eligibility["reason_codes"].map(
+            lambda value: ";".join(filter(None, [str(value), "model_not_promoted"]))
+        )
 
     result = PublishResult(
         distributions=len(distributions),
@@ -317,16 +387,37 @@ def publish_gold_artifacts(
         eligibility=len(eligibility),
         status="published",
     )
-    write_run_manifest(
+    frames = dict(zip(GOLD_SUBDIRS, (distributions, bullpen, lineups, eligibility), strict=True))
+    frames.update(
+        {
+            "games.parquet": games,
+            "snapshots.parquet": contract_table(snapshots, "snapshot_id"),
+            "predictions.parquet": contract_table(predictions or [], "prediction_id"),
+            "quotes.parquet": contract_table(quotes or [], "quote_id"),
+            "decisions.parquet": contract_table(decisions or [], "decision_id"),
+        }
+    )
+    release = publish_release(
         gold_root,
-        _run_manifest(
+        frames,
+        metadata=_run_manifest(
             gold_root=gold_root,
             as_of=as_of,
+            target_date=target_date,
             result=result,
             distributions=distributions,
             bullpen=bullpen,
             lineups=lineups,
             eligibility=eligibility,
         ),
+        validate=DecisionView,
     )
-    return result
+    return PublishResult(
+        result.distributions,
+        result.bullpen,
+        result.lineups,
+        result.eligibility,
+        result.status,
+        result.reason,
+        release.release_id,
+    )

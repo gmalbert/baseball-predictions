@@ -14,6 +14,7 @@ from src.contracts.domain import Prediction, Quote, Selection, SettlementResult
 from src.decisions.policy import Policy, evaluate
 from src.markets.pricing import (
     american_to_decimal,
+    coerce_american_price,
     decimal_to_american,
     devig_additive,
     devig_ensemble,
@@ -67,6 +68,16 @@ def test_market_math_and_devig_methods_are_coherent():
     assert sum(devig_ensemble(raw)) == pytest.approx(1)
     assert expected_value(0.60, 2.10) == pytest.approx(0.26)
     assert 0 < kelly_fraction(0.60, 2.10) < 1
+
+
+@pytest.mark.parametrize("value", [0, 0.0001, "", None, float("nan")])
+def test_off_board_american_prices_are_not_coerced(value):
+    assert coerce_american_price(value) is None
+
+
+def test_zero_american_price_is_rejected_by_legacy_math():
+    with pytest.raises(ValueError, match="cannot be zero"):
+        american_to_decimal(0)
 
 
 def test_decision_matches_exact_side_and_abstains_on_uncertainty():

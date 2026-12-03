@@ -1,1 +1,15 @@
-# theme is now controlled in predictions.py; this file can be left empty or removed
+[theme]
+base = "light"
+primaryColor = "#006B63"
+backgroundColor = "#FAFAF7"
+secondaryBackgroundColor = "#EDF1F1"
+textColor = "#12233D"
+linkColor = "#006B63"
+borderColor = "#CED8D8"
+chartCategoricalColors = ["#006B63", "#183B66", "#A04600", "#76528C", "#A43246", "#556B2F"]
+
+[theme.sidebar]
+backgroundColor = "#12233D"
+secondaryBackgroundColor = "#203551"
+textColor = "#F3F5F7"
+primaryColor = "#67D5C6"

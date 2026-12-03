@@ -21,10 +21,10 @@ from page_utils import (
     _fetch_pitcher_stats,
     _fetch_pitcher_throw_hand,
     _fetch_retrosheet_game_umpires,
+    _fetch_schedule_state,
     _fetch_team_il_players,
     _fetch_team_rest_days,
     _fetch_team_standings,
-    _fetch_todays_schedule,
     _load_game_context_cache,
     _load_latest_odds,
     _lookup_ump_retro_id,
@@ -34,11 +34,17 @@ from page_utils import (
 )
 from retrosheet import head_to_head, load_gameinfo, rolling_team_form
 from src.ingestion.weather import fetch_forecast
+from src.ui.components import baseball_date, local_time
+from src.ui.workbench import render_decision_board
 
 init_session_state()
 render_sidebar(show_year_filter=False)
 
-_games_today = _fetch_todays_schedule()
+render_decision_board(ROOT, key="today")
+st.divider()
+_schedule_date = st.session_state.get("today_date", baseball_date())
+_schedule_state = _fetch_schedule_state(_schedule_date.isoformat())
+_games_today = _schedule_state["games"]
 
 
 def get_dataframe_height(df, row_height=35, header_height=38, padding=2, max_height=600):
@@ -88,8 +94,7 @@ if st.session_state["schedule_selected_game"] is not None:
     if gtime_raw:
         try:
             dt_utc = datetime.datetime.fromisoformat(gtime_raw.replace("Z", "+00:00"))
-            dt_et = dt_utc - datetime.timedelta(hours=4)
-            gtime_str = dt_et.strftime("%I:%M %p ET")
+            gtime_str = local_time(dt_utc)
         except Exception:
             gtime_str = gtime_raw
     else:
@@ -741,14 +746,16 @@ if st.session_state["schedule_selected_game"] is not None:
 
 # ── Schedule List View ────────────────────────────────────────────────────────
 else:
-    today_str = datetime.date.today().strftime("%A, %B %d, %Y")
-    st.subheader(f"Today's Schedule — {today_str}")
+    today_str = _schedule_date.strftime("%A, %B %d, %Y")
+    st.subheader(f"Schedule — {today_str}")
 
     if not _games_today:
-        st.info(
-            "No MLB games scheduled today, or the MLB Stats API is unreachable. "
-            "Check back on a game day."
-        )
+        if _schedule_state["status"] == "unavailable":
+            st.warning(
+                "The MLB schedule source is unavailable. The empty list is not a verified off day."
+            )
+        else:
+            st.info("No MLB games are scheduled for this baseball date.")
     else:
         st.caption(f"{len(_games_today)} game{'s' if len(_games_today) != 1 else ''} today")
 
@@ -778,8 +785,7 @@ else:
             if gtime_raw:
                 try:
                     dt_utc = datetime.datetime.fromisoformat(gtime_raw.replace("Z", "+00:00"))
-                    dt_et = dt_utc - datetime.timedelta(hours=4)
-                    gtime_str = dt_et.strftime("%I:%M %p ET")
+                    gtime_str = local_time(dt_utc)
                 except Exception:
                     gtime_str = "TBD"
             else:

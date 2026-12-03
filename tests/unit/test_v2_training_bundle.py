@@ -43,5 +43,5 @@ def test_chronological_training_writes_loadable_calibrated_bundle(tmp_path: Path
     )
     probabilities = loaded.predict_probability(frame.tail(5))
     assert probabilities.between(0, 1).all()
-    assert bundle.calibration_method in {"platt", "beta", "isotonic", "temperature"}
+    assert bundle.calibration_method in {"identity", "platt", "beta", "isotonic", "temperature"}
     assert "market" in bundle.baseline_metrics

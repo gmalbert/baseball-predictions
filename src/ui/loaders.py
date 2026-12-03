@@ -8,6 +8,13 @@ from typing import Any
 
 import pandas as pd
 
+from src.pipelines.releases import Release, current_release
+
+
+def load_release(root: Path) -> Release:
+    """Pin one generation; reuse the returned handle throughout a page request."""
+    return current_release(root)
+
 
 def load_json(path: Path, default: Any) -> Any:
     try:

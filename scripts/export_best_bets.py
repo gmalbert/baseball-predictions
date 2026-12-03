@@ -9,6 +9,8 @@ import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 
+from src.markets.pricing import coerce_american_price
+
 SPORT = "MLB"
 MODEL_VERSION = "1.0.0"
 SEASON = str(date.today().year)
@@ -187,6 +189,7 @@ def main() -> None:
             "Total": "Over/Under",
         }
         bet_type = bt_map.get(bet_type_raw, bet_type_raw)
+        odds = coerce_american_price(row.get("odds"))
 
         bet: dict = {
             "game_date": str(today),
@@ -199,9 +202,7 @@ def main() -> None:
             "confidence": conf,
             "edge": edge,
             "tier": tier,
-            "odds": int(row["odds"])
-            if "odds" in row and _safe_float(row.get("odds")) is not None
-            else None,
+            "odds": odds,
             "line": _safe_float(row.get("line")),
             "notes": str(row.get("notes", "")) or None,
         }
