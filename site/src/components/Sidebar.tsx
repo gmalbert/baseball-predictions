@@ -1,6 +1,5 @@
 import { NavLink } from 'react-router-dom'
 import { useLocation } from 'react-router-dom'
-import { useState } from 'react'
 
 interface NavItem {
   to: string
@@ -43,12 +42,18 @@ export function currentSeasonYear(): number {
   return nowEt.getFullYear()
 }
 
-export default function Sidebar() {
+interface SidebarProps {
+  seasonRange: { minYear: number; maxYear: number }
+  onSeasonChange: (range: { minYear: number; maxYear: number }) => void
+}
+
+export default function Sidebar({ seasonRange, onSeasonChange }: SidebarProps) {
   const location = useLocation()
   const year = currentSeasonYear()
-  const [minYear, setMinYear] = useState(2020)
-  const [maxYear, setMaxYear] = useState(year)
+  const { minYear, maxYear } = seasonRange
   const showSeasonFilter = SEASON_FILTER_ROUTES.includes(location.pathname)
+
+  const years = Array.from({ length: year - 2020 + 1 }, (_, i) => 2020 + i)
 
   return (
     <nav className="sidebar">
@@ -90,9 +95,9 @@ export default function Sidebar() {
                 className="select"
                 style={{ background: '#203551', color: '#F3F5F7', borderColor: '#38507a' }}
                 value={minYear}
-                onChange={(e) => setMinYear(Number(e.target.value))}
+                onChange={(e) => onSeasonChange({ minYear: Number(e.target.value), maxYear })}
               >
-                {Array.from({ length: year - 2020 + 1 }, (_, i) => 2020 + i).map((y) => (
+                {years.map((y) => (
                   <option key={y} value={y}>
                     {y}
                   </option>
@@ -103,9 +108,9 @@ export default function Sidebar() {
                 className="select"
                 style={{ background: '#203551', color: '#F3F5F7', borderColor: '#38507a' }}
                 value={maxYear}
-                onChange={(e) => setMaxYear(Number(e.target.value))}
+                onChange={(e) => onSeasonChange({ minYear, maxYear: Number(e.target.value) })}
               >
-                {Array.from({ length: year - 2020 + 1 }, (_, i) => 2020 + i).map((y) => (
+                {years.map((y) => (
                   <option key={y} value={y}>
                     {y}
                   </option>

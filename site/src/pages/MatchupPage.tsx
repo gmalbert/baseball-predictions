@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Alert, Columns, Expander, Metric, Select, Slider, DataTable, Tabs } from '../components/ui'
 import Plot from '../components/Plot'
 import { headToHead, rollingTeamForm, teamName, loadSeasonRange } from '../lib/analytics'
+import { useSeasonRange } from '../lib/seasonRange'
 import type { GameLogRow } from '../lib/types'
 
 const CHART_FONT = { family: 'Source Sans 3, sans-serif', size: 13, color: '#12233D' }
@@ -217,12 +218,13 @@ function FormTab({ games, teams }: { games: GameLogRow[]; teams: string[] }) {
 
 export default function MatchupPage() {
   const [games, setGames] = useState<GameLogRow[] | null>(null)
+  const { minYear, maxYear } = useSeasonRange()
 
   useEffect(() => {
-    // default season range 2020 → current year (sidebar filter parity)
-    const year = new Date().getFullYear()
-    loadSeasonRange(2020, year).then(setGames)
-  }, [])
+    // sidebar season range filter (parity: gameinfo between min_year and max_year)
+    setGames(null)
+    loadSeasonRange(Math.min(minYear, maxYear), Math.max(minYear, maxYear)).then(setGames)
+  }, [minYear, maxYear])
 
   const teams = useMemo(() => {
     if (!games) return []

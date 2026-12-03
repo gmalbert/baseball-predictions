@@ -86,7 +86,10 @@ function CalculatorTab({ seasons, registry }: { seasons: number[]; registry: Reg
       .slice(0, 30)
   }, [search, registry])
 
-  const selected = useMemo(() => matches.find((m) => `${m.full_name} (${m.season})` === selectedKey), [matches, selectedKey])
+  const selected = useMemo(
+    () => matches.find((m) => `${m.full_name} (${m.season})` === selectedKey) ?? matches[0],
+    [matches, selectedKey],
+  )
 
   const [gameLog, setGameLog] = useState<GameLogEntry[] | null>(null)
   const [seasonUsed, setSeasonUsed] = useState<number | null>(null)

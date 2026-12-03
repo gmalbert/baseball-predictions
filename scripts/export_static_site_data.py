@@ -99,7 +99,9 @@ def export_gamelogs() -> None:
         for _, g in gi.iterrows():
             rows.append(
                 {
-                    "date": g["date"].strftime("%Y-%m-%d") if hasattr(g["date"], "strftime") else str(g["date"]),
+                    "date": g["date"].strftime("%Y-%m-%d")
+                    if hasattr(g["date"], "strftime")
+                    else str(g["date"]),
                     "season": int(season),
                     "visteam": g["visteam"],
                     "hometeam": g["hometeam"],
@@ -120,16 +122,19 @@ def export_gamelogs() -> None:
 
 def export_pick6() -> None:
     """Per-season player registries + compact game-log arrays for the Pick 6 engine."""
-    import pandas as pd
     import retrosheet
 
     max_year = dt.date.today().year
-    for season in range(2020, max_year + 1):
+    registry_all: list[dict] = []
+    seen_ids: set[str] = set()
+    # latest season first so per-id dedup keeps the most recent entry
+    for season in range(max_year, 2019, -1):
         players = retrosheet.load_players(season, season)
-        players["full_name"] = players["first"].astype(str).str.strip() + " " + players["last"].astype(str).str.strip()
-        registry = (
-            players[["id", "full_name", "team", "season"]]
-            .drop_duplicates(subset=["id", "season"])
+        players["full_name"] = (
+            players["first"].astype(str).str.strip() + " " + players["last"].astype(str).str.strip()
+        )
+        registry = players[["id", "full_name", "team", "season"]].drop_duplicates(
+            subset=["id", "season"]
         )
         player_entries = [
             {
@@ -140,6 +145,11 @@ def export_pick6() -> None:
             }
             for _, r in registry.iterrows()
         ]
+        # lightweight all-seasons registry (latest season wins per id)
+        for entry in player_entries:
+            if entry["id"] not in seen_ids:
+                seen_ids.add(entry["id"])
+                registry_all.append(entry)
 
         # Batter rows: [id, yyyymmdd, opp, HA, PA, AB, H, 2B, 3B, HR, RBI, R, K]
         bat = retrosheet.load_batting(season, season)
@@ -189,6 +199,10 @@ def export_pick6() -> None:
             {"players": player_entries, "batters": batters, "pitchers": pitchers},
         )
         del bat, pit
+
+    # already built latest-season-first; keep a stable alphabetical ordering within season order
+    registry_all.sort(key=lambda e: (-e["season"], e["full_name"]))
+    _jdump(OUT / "pick6" / "registry.json", registry_all)
 
 
 # ── Live pulls (frozen at export time) ───────────────────────────────────────
@@ -264,11 +278,7 @@ def export_today(skip_live: bool) -> None:
                 il = []
         dn = daynight.get(retro, {})
         return {
-            "rest": (
-                "N/A"
-                if rest is None
-                else ("Back-to-back" if rest == 0 else f"{rest}d rest")
-            ),
+            "rest": ("N/A" if rest is None else ("Back-to-back" if rest == 0 else f"{rest}d rest")),
             "bullpen_ipg": _nan(bullpen.get(retro)),
             "day_w_pct": _nan(dn.get("day")),
             "night_w_pct": _nan(dn.get("night")),
@@ -349,7 +359,12 @@ def export_today(skip_live: bool) -> None:
         for eo in espn_odds:
             eo_away = str(eo.get("away_name", ""))
             eo_home = str(eo.get("home_name", ""))
-            if eo_away and eo_home and eo_away.split()[-1] in away_full and eo_home.split()[-1] in home_full:
+            if (
+                eo_away
+                and eo_home
+                and eo_away.split()[-1] in away_full
+                and eo_home.split()[-1] in home_full
+            ):
                 espn = {
                     "provider": str(eo.get("provider", "")),
                     "ml_away": str(eo.get("ml_away", "")),
@@ -462,11 +477,14 @@ def export_odds() -> None:
     fetched_at = ""
     if rows:
         fetched_at = str(rows[-1].get("fetched_at", ""))
-    _jdump(OUT / "odds" / "latest.json", {"fetched_at": fetched_at, "has_key": has_key, "rows": rows})
+    _jdump(
+        OUT / "odds" / "latest.json", {"fetched_at": fetched_at, "has_key": has_key, "rows": rows}
+    )
 
 
 def export_weather_history() -> None:
     import pandas as pd
+
     import retrosheet
 
     path = ROOT / "data_files" / "processed" / "weather_historical.parquet"
@@ -611,15 +629,16 @@ def export_decisions() -> None:
         eligible = int(frame["currently_actionable"].sum()) if published else 0
 
         distributions = release.read_table("game_distributions.parquet")
-        blocked = bool(
-            (not distributions.empty) and (distributions["status"] == "blocked").all()
-        )
+        blocked = bool((not distributions.empty) and (distributions["status"] == "blocked").all())
 
         try:
             export_frame = view.export_frame()
             export_columns = [str(c) for c in export_frame.columns]
             export_rows = [
-                [None if v is None or (hasattr(v, "isna") and bool(v.isna())) else str(v) for v in row]
+                [
+                    None if v is None or (hasattr(v, "isna") and bool(v.isna())) else str(v)
+                    for v in row
+                ]
                 for row in export_frame.itertuples(index=False, name=None)
             ]
         except Exception:  # noqa: BLE001

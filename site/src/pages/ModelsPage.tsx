@@ -3,6 +3,7 @@ import { Alert, DataTable, DownloadButton, Expander, Metric, Select, Tabs, toCSV
 import Plot from '../components/Plot'
 import { loadJSON } from '../lib/data'
 import { correlationMatrix, loadSeasonRange, lowess } from '../lib/analytics'
+import { useSeasonRange } from '../lib/seasonRange'
 import type {
   ForwardReport,
   GameLogRow,
@@ -37,6 +38,7 @@ function BettingFeaturesTab({ seasons }: { seasons: number[] }) {
   const [features, setFeatures] = useState<FeatureRow[] | null>(null)
   const [hfa, setHfa] = useState<{ season: number; home_win_pct: number }[] | null>(null)
   const [tempData, setTempData] = useState<{ temp: number; total_runs: number }[] | null>(null)
+  const { minYear, maxYear } = useSeasonRange()
 
   useEffect(() => {
     if (seasons.length && !season) setSeason(seasons[seasons.length - 1])
@@ -84,11 +86,11 @@ function BettingFeaturesTab({ seasons }: { seasons: number[] }) {
     })
   }, [season])
 
-  // HFA by season + temperature sample (from the full range's game logs)
+  // HFA by season + temperature sample (from the season-range game logs)
   useEffect(() => {
-    if (hfa !== null) return
-    const year = new Date().getFullYear()
-    loadSeasonRange(2020, year).then((games: GameLogRow[]) => {
+    setHfa(null)
+    setTempData(null)
+    loadSeasonRange(Math.min(minYear, maxYear), Math.max(minYear, maxYear)).then((games: GameLogRow[]) => {
       const bySeason = new Map<number, { wins: number; games: number }>()
       for (const g of games) {
         const e = bySeason.get(g.season) ?? { wins: 0, games: 0 }
@@ -126,7 +128,7 @@ function BettingFeaturesTab({ seasons }: { seasons: number[] }) {
         setTempData(null)
       }
     })
-  }, [hfa])
+  }, [minYear, maxYear])
 
   const corr = useMemo(() => {
     if (!features || features.length === 0) return null
@@ -488,18 +490,23 @@ function EvalTab() {
 
 export default function ModelsPage() {
   const [seasons, setSeasons] = useState<number[]>([])
+  const { minYear, maxYear } = useSeasonRange()
   useEffect(() => {
     loadJSON<SeasonsIndex>('stats/seasons.json')
       .then((s) => setSeasons(s.seasons))
       .catch(() => setSeasons([]))
   }, [])
 
+  const seasonsInRange = seasons.filter(
+    (s) => s >= Math.min(minYear, maxYear) && s <= Math.max(minYear, maxYear),
+  )
+
   return (
     <div>
       <h2>Models</h2>
       <Tabs
         tabs={[
-          { label: 'Betting Features', content: <BettingFeaturesTab seasons={seasons} /> },
+          { label: 'Betting Features', content: <BettingFeaturesTab seasons={seasonsInRange} /> },
           {
             label: 'ML Models',
             content: (

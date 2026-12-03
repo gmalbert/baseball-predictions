@@ -4,20 +4,29 @@
 
 MLB betting analytics platform for daily wagering insights, model backtesting, and live odds recommendations.
 
-## One-page Architecture
+> **The site is now a pure static React app** (see `site/`) — no Streamlit, no runtime backend.
+> It is hosted on **Cloudflare Pages** and its data is refreshed **nightly via GitHub Actions**.
+> The Python code in this repo remains as the data pipeline that runs in CI.
 
-- **Dashboard engine:** `predictions.py` (Streamlit home + 6 feature pages)
-- **UX pages:**
-  - `pages/1_Today.py` — Today (schedule & game drill-down, game context factors, weather + odds, deep dive link)
-  - `pages/2_Stats.py` — Stats (standings, team batting/pitching, leaders)
-  - `pages/3_Matchup_Analysis.py` — Matchup Analysis (H2H & rolling form)
-  - `pages/4_Models.py` — Models (features, model importances, calibration, Savant research)
-  - `pages/5_Performance.py` — Performance (pick history, P/L, bankroll/Kelly calculator)
-  - `pages/6_Pick_6.py` — Pick 6 (player prop probabilities, DK optimizer, season leaders)
-  - `pages/7_Info.py` — About (methodology, sources, tech stack)
+## Architecture
 
-- **Shared utilities:** `page_utils.py` (data loader, odds integration, plot helpers, formatting, sidebar)
-- **Data source directory:** `data_files/` (`raw/` CSVs + `processed/` Parquet)
+- **Static React site (`site/`)** — Vite + React 19 + TypeScript SPA deployed to Cloudflare Pages.
+  - `site/src/pages/` — the 8 routes (Home decision board, Today, Pick 6, Stats, Matchup, Models, Performance, About)
+  - reads **only static JSON** from `site/public/data/` (fetched at runtime, no server)
+  - charts render with plotly.js — the same engine the old Streamlit app used
+  - Pick 6 screenshot OCR runs fully client-side via tesseract.js
+- **Data export (`scripts/export_static_site_data.py`)** — freezes every runtime pull
+  (MLB schedule, standings, ESPN odds, weather, umpires, IL, rest days, decision releases,
+  Retrosheet game logs, Pick 6 player logs) into `site/public/data/`.
+  Run it locally with `python scripts/export_static_site_data.py` (add `--skip-live` offline).
+- **Nightly pipeline (`.github/workflows/`)**:
+  - `ingestion.yml` (12:00 UTC) — Savant/current-season/reference refresh → precompute → models → picks
+  - `site-deploy.yml` (13:30 UTC) — export static JSON → commit → build the SPA → `wrangler pages deploy`
+  - `weekly_mc.yml` (Mon 05:00 UTC) — Monte Carlo Savant feature research
+  - `ci.yml` — ruff/mypy/pytest plus a React `site` build job
+- **Legacy Streamlit app** — `predictions.py` + `pages/` remain in the repo for reference and
+  for the shared data loaders used by the export, but the deployed product is the static site.
+
 
 ## Feature Summary
 
@@ -81,32 +90,47 @@ MLB betting analytics platform for daily wagering insights, model backtesting, a
 
 ## Quick Start
 
-1. Clone repo:
-   ```bash
-   git clone https://github.com/gmalbert/baseball-predictions.git
-   cd baseball-predictions
-   ```
-2. Create venv and install:
-   ```bash
-   python -m venv venv
-   .\venv\Scripts\Activate.ps1
-   pip install -r requirements.txt
-   ```
-3. Run training/ingestion once:
-   ```bash
-   python scripts/build_parquet_data.py
-   python scripts/train_models.py
-   ```
-4. Launch site:
-   ```bash
-   streamlit run predictions.py
-   ```
+### Static site (the product)
 
-## Live Odds Behavior
+```bash
+cd site
+npm install
+npm run dev        # local dev server
+npm run build      # static bundle in site/dist/
+```
 
-- Uses ESPN scoreboard + per-game odds API (`sports.core.api.espn.com/v2/.../odds`)
-- Caches for 30 minutes via `@st.cache_data`
-- If no odds returned, app shows `Unavailable` and the match remains in schedule only
+The site needs the data bundle first: `python scripts/export_static_site_data.py`
+(or `--skip-live` for an offline refresh from the committed parquets).
+
+### Deploying to Cloudflare Pages
+
+The nightly workflow deploys automatically. To wire it up once:
+
+1. Create the Pages project (one-time):
+   `npx wrangler pages project create baseball-predictions --production-branch main`
+2. Add repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
+3. `site-deploy.yml` runs nightly at 13:30 UTC (after ingestion) and on demand.
+
+Alternatively connect the repo in the Cloudflare dashboard with build command
+`npm --prefix site run build` and output directory `site/dist`.
+
+### Python data pipeline
+
+```bash
+python -m venv venv
+.\venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+python scripts/build_parquet_data.py       # one-off Retrosheet conversion
+python scripts/precompute_data.py          # standings/leaders parquets
+python scripts/export_static_site_data.py  # static JSON bundle
+```
+
+## Odds Behavior
+
+- The nightly export pulls ESPN scoreboard + per-game odds
+  (`sports.core.api.espn.com/v2/.../odds`) and freezes them into `today.json`
+- The Odds API consensus (when `ODDS_API_KEY` is set) lands in `odds/latest.json` via the ingestion workflow
+- If no odds are available, the game card shows `Unavailable` and the match remains in the schedule only
 
 ## Contributing
 

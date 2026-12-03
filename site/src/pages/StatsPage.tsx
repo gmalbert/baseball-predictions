@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Alert, DataTable, Expander, Metric, MultiSelect, Select, Slider, Tabs } from '../components/ui'
 import Plot from '../components/Plot'
 import { loadJSON } from '../lib/data'
+import { useSeasonRange } from '../lib/seasonRange'
 import type {
   BattingLeaderRow,
   PitchingLeaderRow,
@@ -619,6 +620,12 @@ function PitchingLeadersTab({ seasons }: { seasons: number[] }) {
 
 export default function StatsPage() {
   const seasons = useSeasons()
+  const { minYear, maxYear } = useSeasonRange()
+  // parity: frames filtered with season.between(min_year, max_year) before display
+  const seasonsInRange = useMemo(
+    () => seasons.filter((s) => s >= Math.min(minYear, maxYear) && s <= Math.max(minYear, maxYear)),
+    [seasons, minYear, maxYear],
+  )
   return (
     <div>
       <h2>Stats</h2>
@@ -627,11 +634,11 @@ export default function StatsPage() {
       ) : (
         <Tabs
           tabs={[
-            { label: 'Standings', content: <StandingsTab seasons={seasons} /> },
-            { label: 'Team Batting', content: <TeamBattingTab seasons={seasons} /> },
-            { label: 'Team Pitching', content: <TeamPitchingTab seasons={seasons} /> },
-            { label: 'Batting Leaders', content: <BattingLeadersTab seasons={seasons} /> },
-            { label: 'Pitching Leaders', content: <PitchingLeadersTab seasons={seasons} /> },
+            { label: 'Standings', content: <StandingsTab seasons={seasonsInRange} /> },
+            { label: 'Team Batting', content: <TeamBattingTab seasons={seasonsInRange} /> },
+            { label: 'Team Pitching', content: <TeamPitchingTab seasons={seasonsInRange} /> },
+            { label: 'Batting Leaders', content: <BattingLeadersTab seasons={seasonsInRange} /> },
+            { label: 'Pitching Leaders', content: <PitchingLeadersTab seasons={seasonsInRange} /> },
           ]}
         />
       )}

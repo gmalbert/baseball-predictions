@@ -1,32 +1,36 @@
-# React + TypeScript + Vite
+# Betting Cleanup — static React site
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+Pure client-side SPA (Vite + React 19 + TypeScript). No backend, no Streamlit:
+every page reads static JSON from `public/data/`, which the nightly GitHub
+Actions workflow (`scripts/export_static_site_data.py`) regenerates.
 
-Currently, two official plugins are available:
+## Pages (feature parity with the retired Streamlit app)
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+| Route | Page | Data |
+|---|---|---|
+| `/` | Home — decision board | `decisions/*.json` |
+| `/today` | Today — schedule + game drill-down | `today.json`, `gamelog/*.json`, `odds/latest.json`, `weather/venue_history.json` |
+| `/pick6` | DraftKings Pick 6 (calculator, top picks, leaders, in-browser OCR) | `pick6/registry.json`, `pick6/{season}.json` |
+| `/stats` | Stats — standings, team batting/pitching, leaders | `stats/*.json` |
+| `/matchup` | Matchup analysis — H2H + rolling form | `gamelog/*.json` |
+| `/models` | Models — betting features, ML models, evaluation, Savant research | `stats/standings/*.json`, `gamelog/*.json`, `models/*.json` |
+| `/performance` | Performance — pick history, model performance, Kelly calculator | (live math; no data) |
+| `/about` | About | static |
 
-## React Compiler
+## Development
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev
+npm run lint
+npm run build   # -> dist/
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+Regenerate the data bundle from the repo root:
+`python scripts/export_static_site_data.py`
+(`--skip-live` skips schedule/odds/weather network pulls).
+
+## Deployment
+
+Cloudflare Pages (`wrangler pages deploy dist --project-name=baseball-predictions`),
+automated by `.github/workflows/site-deploy.yml` nightly at 13:30 UTC.
