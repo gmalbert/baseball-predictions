@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from math import isfinite, log
+from typing import Any
 
 from scipy.optimize import brentq
 
 
-def coerce_american_price(value: object) -> int | None:
+def coerce_american_price(value: Any) -> int | None:
     """Return a valid integer American price, or ``None`` for a sentinel.
 
     Odds providers use zero, fractional sentinels, empty strings, and nulls

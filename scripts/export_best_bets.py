@@ -72,8 +72,8 @@ def _tier_from_badge(badge: str, confidence: float | None) -> str:
     return "Standard"
 
 
-def main() -> None:
-    today = date.today()
+def main(today: date | None = None) -> None:
+    today = today or date.today()
 
     # Baseball season: March–November
     month = today.month

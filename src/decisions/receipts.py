@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import Any
 
 import pandas as pd
 
@@ -16,13 +17,13 @@ from src.contracts.domain import Decision, GameSnapshot, Prediction, Quote
 from src.decisions.policy import Policy, evaluate
 
 
-def receipt_digest(payload: dict) -> str:
+def receipt_digest(payload: dict[str, Any]) -> str:
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
 
 
-def replay_decision_receipt(receipt: dict) -> Decision:
+def replay_decision_receipt(receipt: dict[str, Any]) -> Decision:
     captured = dict(receipt)
     digest = captured.pop("receipt_sha256", None)
     if captured.get("format_version") != 1 or digest != receipt_digest(captured):

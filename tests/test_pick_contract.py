@@ -43,7 +43,8 @@ def test_export_preserves_no_games_status(tmp_path, monkeypatch):
     monkeypatch.setattr(export_best_bets, "SRC_PATH", processed / "picks_today.csv")
     monkeypatch.setattr(export_best_bets, "META_PATH", processed / "picks_today.meta.json")
 
-    export_best_bets.main()
+    # deterministic: run the export as if it were an in-season day
+    export_best_bets.main(today=date(2026, 7, 22))
 
     payload = json.loads((tmp_path / "data_files" / "best_bets_today.json").read_text())
     assert payload["bets"] == []
@@ -85,7 +86,8 @@ def test_export_normalizes_pipeline_csv_fields(tmp_path, monkeypatch):
     monkeypatch.setattr(export_best_bets, "SRC_PATH", processed / "picks_today.csv")
     monkeypatch.setattr(export_best_bets, "META_PATH", processed / "picks_today.meta.json")
 
-    export_best_bets.main()
+    # deterministic: run the export as if it were an in-season day
+    export_best_bets.main(today=date(2026, 7, 22))
 
     payload = json.loads((tmp_path / "data_files" / "best_bets_today.json").read_text())
     assert payload["bets"][0]["bet_type"] == "Spread"
