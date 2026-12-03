@@ -1,0 +1,1 @@
+[{"model": "moneyline", "auc": 0.6175624040162435, "baseline": 0.6253}, {"model": "spread", "auc": 0.6167329571732495, "baseline": 0.6304}, {"model": "totals", "auc": 0.6073715361850955, "baseline": 0.6157}]

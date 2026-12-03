@@ -1,0 +1,80 @@
+name: Nightly Static Site Data & Deploy
+
+# Converts the app's runtime data pulls into a static JSON bundle and deploys
+# the pure-React site to Cloudflare Pages. Nightly cadence; during the season
+# the export pulls the live schedule/odds/weather for the day, and off-season
+# the pulls return empty gracefully.
+
+on:
+  schedule:
+    # 13:30 UTC daily — 90 minutes after the 12:00 ingestion workflow so the
+    # committed parquets are already refreshed when the export reads them.
+    - cron: '30 13 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: site-deploy
+  cancel-in-progress: true
+
+jobs:
+  export-build-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Export static site data bundle
+        env:
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+          THERUNDOWN_API_KEY: ${{ secrets.THERUNDOWN_API_KEY }}
+          STREAMLIT_LOGGER_LEVEL: error
+        run: python scripts/export_static_site_data.py
+
+      - name: Commit refreshed site data
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name  "github-actions[bot]"
+          git add site/public/data/
+          git diff --staged --quiet || git commit -m "chore: refresh static site data [skip ci]"
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push raced with another writer; rebasing before retry ${attempt}/3..."
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+          done
+          echo "Unable to push generated artifact after 3 attempts."
+          exit 1
+        continue-on-error: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install site dependencies
+        working-directory: site
+        run: npm ci
+
+      - name: Build site
+        working-directory: site
+        run: npm run build
+
+      - name: Deploy to Cloudflare Pages
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=baseball-predictions
+          workingDirectory: site

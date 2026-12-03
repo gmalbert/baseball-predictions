@@ -36,3 +36,20 @@ jobs:
         run: |
           uv export --locked --all-extras --no-hashes --output-file /tmp/baseball-requirements.txt
           uvx pip-audit -r /tmp/baseball-requirements.txt
+
+  site:
+    name: React site build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
