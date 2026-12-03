@@ -18,7 +18,6 @@ pyarrow>=14.0           # Parquet read/write
 MLB-StatsAPI>=1.7,<1.10  # Official MLB stats (1.9.x works on Python 3.13)
 pybaseball>=2.2.7        # Statcast & advanced stats (2.2.7 is latest)
 requests>=2.31
-requests-cache>=1.1     # Cache API responses locally
 
 # ---- Odds ----
 # (The Odds API accessed via requests — no dedicated package)
@@ -32,15 +31,9 @@ joblib>=1.3             # Model serialization
 # ---- Scheduling ----
 apscheduler>=3.10       # Daily pipeline scheduling
 
-# ---- Dashboard ----
-streamlit>=1.51
-plotly>=5.18            # Interactive charts
-statsmodels>=0.14       # Required for Plotly lowess trendlines
-altair>=5.2             # Alternative charting (optional)
-
-# ---- Screenshot / OCR (Pick 6 import) ----
-Pillow>=10.0            # Image processing
-pytesseract>=0.3.10     # Tesseract OCR wrapper (requires tesseract-ocr system package)
+# ---- Static site export ----
+# (The dashboard itself is the pure-React static site under site/ — no Python
+# dashboard dependencies. OCR runs client-side via tesseract.js.)
 
 # ---- Optional: REST API (uncomment if needed) ----
 # fastapi>=0.109

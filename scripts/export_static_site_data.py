@@ -214,19 +214,19 @@ def _baseball_date() -> dt.date:
 
 def export_today(skip_live: bool) -> None:
     """Schedule + per-game context — parity with pages/1_Today.py detail view."""
-    from page_utils import (
-        _MLB_TO_RETRO,
-        _fetch_espn_odds,
-        _fetch_game_umpires,
-        _fetch_pitcher_stats,
-        _fetch_pitcher_throw_hand,
-        _fetch_retrosheet_game_umpires,
-        _fetch_schedule_state,
-        _fetch_team_il_players,
-        _fetch_team_rest_days,
-        _fetch_team_standings,
-        _load_game_context_cache,
-        _lookup_ump_retro_id,
+    from src.ingestion.live_context import (
+        MLB_TO_RETRO,
+        fetch_espn_odds,
+        fetch_game_umpires,
+        fetch_pitcher_stats,
+        fetch_pitcher_throw_hand,
+        fetch_retrosheet_game_umpires,
+        fetch_schedule_state,
+        fetch_team_il_players,
+        fetch_team_rest_days,
+        fetch_team_standings,
+        load_game_context_cache,
+        lookup_ump_retro_id,
     )
     from src.ingestion.weather import fetch_forecast
 
@@ -234,7 +234,7 @@ def export_today(skip_live: bool) -> None:
     state = {"status": "empty", "games": []}
     if not skip_live:
         try:
-            state = _fetch_schedule_state(target.isoformat())
+            state = fetch_schedule_state(target.isoformat())
         except Exception as exc:  # noqa: BLE001
             print(f"    ! schedule pull failed: {exc}")
             state = {"status": "unavailable", "games": []}
@@ -245,15 +245,15 @@ def export_today(skip_live: bool) -> None:
     espn_odds = []
     if games and not skip_live:
         try:
-            ctx_cache = _load_game_context_cache()
+            ctx_cache = load_game_context_cache()
         except Exception as exc:  # noqa: BLE001
             print(f"    ! context cache failed: {exc}")
         try:
-            standings = _fetch_team_standings()
+            standings = fetch_team_standings()
         except Exception as exc:  # noqa: BLE001
             print(f"    ! standings failed: {exc}")
         try:
-            espn_odds = _fetch_espn_odds()
+            espn_odds = fetch_espn_odds()
         except Exception as exc:  # noqa: BLE001
             print(f"    ! espn odds failed: {exc}")
 
@@ -269,11 +269,11 @@ def export_today(skip_live: bool) -> None:
         il = []
         if not skip_live:
             try:
-                rest = _fetch_team_rest_days(full)
+                rest = fetch_team_rest_days(full)
             except Exception:  # noqa: BLE001
                 rest = None
             try:
-                il = _fetch_team_il_players(full) or []
+                il = fetch_team_il_players(full) or []
             except Exception:  # noqa: BLE001
                 il = []
         dn = daynight.get(retro, {})
@@ -289,13 +289,13 @@ def export_today(skip_live: bool) -> None:
         umps = {}
         if not skip_live:
             try:
-                umps = _fetch_game_umpires(g.get("game_id")) or {}
+                umps = fetch_game_umpires(g.get("game_id")) or {}
             except Exception:  # noqa: BLE001
                 umps = {}
         game_date = g.get("game_date") or str(g.get("game_datetime", ""))[:10] or None
         if (not umps or not umps.get("home_plate")) and game_date and not skip_live:
             try:
-                retro_umps = _fetch_retrosheet_game_umpires(home_retro, away_retro, game_date)
+                retro_umps = fetch_retrosheet_game_umpires(home_retro, away_retro, game_date)
                 if retro_umps:
                     umps = {
                         "home_plate": umps.get("home_plate") or retro_umps.get("home_plate", ""),
@@ -306,7 +306,7 @@ def export_today(skip_live: bool) -> None:
             except Exception:  # noqa: BLE001
                 pass
         plate = umps.get("home_plate", "")
-        retro_id = _lookup_ump_retro_id(plate, umpire_stats) if plate else None
+        retro_id = lookup_ump_retro_id(plate, umpire_stats) if plate else None
         plate_data = umpire_stats.get(retro_id, {}) if retro_id else {}
         profile = None
         if plate:
@@ -326,7 +326,7 @@ def export_today(skip_live: bool) -> None:
         if skip_live or not name or name == "TBD":
             return None
         try:
-            return _fetch_pitcher_stats(name)
+            return fetch_pitcher_stats(name)
         except Exception:  # noqa: BLE001
             return None
 
@@ -334,7 +334,7 @@ def export_today(skip_live: bool) -> None:
         if skip_live or not name or name == "TBD":
             return None
         try:
-            return _fetch_pitcher_throw_hand(name)
+            return fetch_pitcher_throw_hand(name)
         except Exception:  # noqa: BLE001
             return None
 
@@ -342,8 +342,8 @@ def export_today(skip_live: bool) -> None:
     for g in games:
         away_full = g.get("away_name", "Away")
         home_full = g.get("home_name", "Home")
-        away_retro = _MLB_TO_RETRO.get(away_full, away_full)
-        home_retro = _MLB_TO_RETRO.get(home_full, home_full)
+        away_retro = MLB_TO_RETRO.get(away_full, away_full)
+        home_retro = MLB_TO_RETRO.get(home_full, home_full)
         game_date = g.get("game_date") or str(g.get("game_datetime", ""))[:10]
 
         weather = None
@@ -357,13 +357,12 @@ def export_today(skip_live: bool) -> None:
 
         espn = None
         for eo in espn_odds:
-            eo_away = str(eo.get("away_name", ""))
-            eo_home = str(eo.get("home_name", ""))
+            # parity: away_full.split()[-1].lower() in eo["away_team"].lower() or home side…
+            eo_away = str(eo.get("away_team", ""))
+            eo_home = str(eo.get("home_team", ""))
             if (
-                eo_away
-                and eo_home
-                and eo_away.split()[-1] in away_full
-                and eo_home.split()[-1] in home_full
+                away_full.split()[-1].lower() in eo_away.lower()
+                or home_full.split()[-1].lower() in eo_home.lower()
             ):
                 espn = {
                     "provider": str(eo.get("provider", "")),
@@ -463,11 +462,11 @@ def export_today(skip_live: bool) -> None:
 
 
 def export_odds() -> None:
-    from page_utils import _load_latest_odds
+    from src.ingestion.live_context import load_latest_odds
 
     has_key = bool(__import__("os").environ.get("ODDS_API_KEY"))
     try:
-        df = _load_latest_odds()
+        df = load_latest_odds()
     except Exception:  # noqa: BLE001
         df = None
     rows = []

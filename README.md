@@ -24,8 +24,9 @@ MLB betting analytics platform for daily wagering insights, model backtesting, a
   - `site-deploy.yml` (13:30 UTC) — export static JSON → commit → build the SPA → `wrangler pages deploy`
   - `weekly_mc.yml` (Mon 05:00 UTC) — Monte Carlo Savant feature research
   - `ci.yml` — ruff/mypy/pytest plus a React `site` build job
-- **Legacy Streamlit app** — `predictions.py` + `pages/` remain in the repo for reference and
-  for the shared data loaders used by the export, but the deployed product is the static site.
+- **No Streamlit anywhere**: the retired Streamlit app (`predictions.py`, `pages/`,
+  `page_utils.py`) and its dependency were removed; the data pipeline
+  (`retrosheet.py`, `src/ingestion/live_context.py`) is plain pandas/requests.
 
 
 ## Feature Summary
@@ -84,7 +85,7 @@ MLB betting analytics platform for daily wagering insights, model backtesting, a
 | 05    | done | evaluation dashboards, calibration, error analysis |
 | 06    | done | picks engine + daily betting recommendations |
 | 07    | done | optional API support (`src/api/`), data queries |
-| 08    | done | Streamlit UI reshape to 7-page experience |
+| 08    | superseded | Streamlit UI replaced by the static React site (2026) |
 | 09    | in progress | CI/CD, Docker, deployment hardening |
 | 10    | in progress | risk management, bankroll optimization, live edge widener |
 

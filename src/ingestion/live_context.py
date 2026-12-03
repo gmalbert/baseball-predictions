@@ -1,44 +1,27 @@
-"""
-Shared utilities, constants, and cached data loaders for all Streamlit pages.
-Import from this module instead of duplicating code across pages.
+"""Live data pulls frozen into the static-site export (nightly pipeline).
+
+Streamlit-free port of the data functions the retired dashboard used at
+runtime (page_utils.py): schedule, standings, pitcher stats, umpires, IL,
+rest days, ESPN odds and the Retrosheet context cache. Every function here
+is called once per nightly export, so process-level caching is unnecessary.
 """
 
+from __future__ import annotations
+
 import datetime
-import math
-import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import pandas as pd
-import streamlit as st
-
-ROOT = Path(__file__).parent.resolve()
-# ROOT first on sys.path so local src/ package is found before any PyPI 'src'
-sys.path.insert(0, str(ROOT))
-
+import requests
 import statsapi
 
-# Re-exported for pages and tests that import it from page_utils.
-from footer import add_betting_oracle_footer  # noqa: F401
 from retrosheet import TEAM_NAMES
 
-PROCESSED = ROOT / "data_files" / "processed"
+ROOT = Path(__file__).resolve().parents[2]
 
-# ─── Brand Colors ─────────────────────────────────────────────────────────────
-MLB_BLUE = "#002D72"
-MLB_RED = "#D50032"
-DARK_GREEN = "#1a4731"
-
-CONF_COLORS: dict[str, str] = {
-    "HIGH": "#16a34a",
-    "MEDIUM": "#d97706",
-    "LOW": "#6b7280",
-    "High": "#16a34a",
-    "Medium": "#d97706",
-    "Low": "#6b7280",
-}
-
-# ─── MLB full-name → Retrosheet short-name ────────────────────────────────────
-_MLB_TO_RETRO: dict[str, str] = {
+# MLB full team name → Retrosheet short name (page_utils._MLB_TO_RETRO)
+MLB_TO_RETRO: dict[str, str] = {
     "Arizona Diamondbacks": "Diamondbacks",
     "Atlanta Braves": "Braves",
     "Baltimore Orioles": "Orioles",
@@ -72,69 +55,10 @@ _MLB_TO_RETRO: dict[str, str] = {
     "Washington Nationals": "Nationals",
 }
 
-# ─── Human-readable column headers ────────────────────────────────────────────
-READABLE_COLS: dict[str, str] = {
-    "team": "Team",
-    "G": "Games",
-    "W": "W",
-    "L": "L",
-    "WPct": "Win %",
-    "PythWPct": "Pythagorean W%",
-    "Home_W": "Home W",
-    "Home_L": "Home L",
-    "Away_W": "Away W",
-    "Away_L": "Away L",
-    "RS": "Runs Scored",
-    "RA": "Runs Allowed",
-    "RD": "Run Diff",
-    "RD_per_G": "Run Diff / G",
-    "RS_per_G": "RS / G",
-    "RA_per_G": "RA / G",
-    "PA": "Plate App",
-    "AB": "At Bats",
-    "R": "Runs",
-    "H": "Hits",
-    "HR": "HR",
-    "RBI": "RBI",
-    "BB": "Walks",
-    "K": "K",
-    "SB": "Stolen Bases",
-    "BA": "AVG",
-    "SLG": "SLG",
-    "OPS": "OPS",
-    "IP": "Inn. Pitched",
-    "HA": "Hits Allowed",
-    "HRA": "HR Allowed",
-    "ER": "Earned Runs",
-    "SO": "Strikeouts",
-    "ERA": "ERA",
-    "WHIP": "WHIP",
-    "K9": "K / 9",
-    "BB9": "BB / 9",
-    "HR9": "HR / 9",
-    "K_BB": "K / BB",
-    "GS": "Starts",
-    "full_name": "Player",
-    "date": "Date",
-    "visteam": "Visitor",
-    "hometeam": "Home",
-    "vruns": "Visitor Runs",
-    "hruns": "Home Runs",
-}
+_CODE_TO_SHORT = {k: v for k, v in TEAM_NAMES.items()}
 
 
-# ─── Cached API / Data Loaders ────────────────────────────────────────────────
-
-
-def _fetch_todays_schedule() -> list[dict]:
-    """Compatibility accessor; source state is available separately."""
-    from src.ui.components import baseball_date
-
-    return _fetch_schedule_state(baseball_date().isoformat())["games"]
-
-
-@st.cache_data(show_spinner=False, ttl=60)
-def _fetch_schedule_state(target_date: str) -> dict:
+def fetch_schedule_state(target_date: str) -> dict:
     """Distinguish a valid empty schedule from provider unavailability."""
     try:
         datetime.date.fromisoformat(target_date)
@@ -155,15 +79,8 @@ def _fetch_schedule_state(target_date: str) -> dict:
         }
 
 
-@st.cache_data(show_spinner=False, ttl=86400)
-def _load_latest_odds() -> pd.DataFrame:
-    """Return today's odds from the most-recent saved CSV written by the morning pipeline.
-
-    The live Odds API is intentionally NOT called here to conserve the monthly
-    quota (500 req/month free tier). The nightly CI job writes the CSV via
-    morning_data_pull(); the dashboard reads that file.
-    """
-    # Most-recent saved file written by morning_data_pull
+def load_latest_odds() -> pd.DataFrame:
+    """Most-recent saved Odds API CSV written by the ingestion pipeline."""
     odds_dir = ROOT / "data_files" / "raw" / "odds"
     if not odds_dir.exists():
         return pd.DataFrame()
@@ -173,24 +90,9 @@ def _load_latest_odds() -> pd.DataFrame:
     return pd.read_csv(files[-1])
 
 
-# ─── Game Context Helpers ─────────────────────────────────────────────────────
-
-
-@st.cache_data(show_spinner=False, ttl=86400)
-def _load_game_context_cache() -> dict:
-    """Precompute per-team context metrics from Retrosheet.
-
-    Returns dict with keys:
-        park_factors    – {retro_short_name: float}  run-environment factor vs league avg
-        ump_park_avg    – {retro_short_name: float}  hist avg total runs/game at this home park
-        daynight        – {retro_short_name: {"day": wpct, "night": wpct}}
-        bullpen_ip_pg   – {retro_short_name: float}  avg relief IP per game (last 2 seasons)
-        platoon         – {retro_short_name: {"pct_left": float, "pct_right": float}}
-    All keys use Retrosheet short names ("Cubs", "Yankees") to match _MLB_TO_RETRO output.
-    """
-    _RETRO = ROOT / "data_files" / "retrosheet"
-    # Inverse map: 3-letter code → short name  (most recent code wins for dupes)
-    _code_to_short = {k: v for k, v in TEAM_NAMES.items()}
+def load_game_context_cache() -> dict:
+    """Per-team context metrics from Retrosheet (park/daynight/umpires/bullpen/platoon)."""
+    _retro = ROOT / "data_files" / "retrosheet"
     out: dict = {
         "park_factors": {},
         "ump_park_avg": {},
@@ -200,10 +102,8 @@ def _load_game_context_cache() -> dict:
         "platoon": {},
     }
 
-    # Load gameinfo once and share across all three sub-blocks below.
-    # This avoids holding 3 separate 258 MB copies in memory simultaneously.
     try:
-        _gi_raw = pd.read_parquet(_RETRO / "gameinfo.parquet")
+        _gi_raw = pd.read_parquet(_retro / "gameinfo.parquet")
         _gi_raw["vruns"] = pd.to_numeric(_gi_raw["vruns"], errors="coerce")
         _gi_raw["hruns"] = pd.to_numeric(_gi_raw["hruns"], errors="coerce")
         _gi_raw["total_runs"] = _gi_raw["vruns"] + _gi_raw["hruns"]
@@ -224,10 +124,9 @@ def _load_game_context_cache() -> dict:
         )
         park = park[park["games"] >= 20]
         park["pf"] = (park["runs"] / park["games"] / league_rpg).round(3)
-        park["short"] = park["hometeam"].map(_code_to_short)
+        park["short"] = park["hometeam"].map(_CODE_TO_SHORT)
         out["park_factors"] = dict(zip(park["short"], park["pf"]))
 
-        # Day/night splits
         if "wteam" in gi.columns and "daynight" in gi.columns:
             dn_rows = []
             for team_col in ("visteam", "hometeam"):
@@ -244,7 +143,7 @@ def _load_game_context_cache() -> dict:
                 .reset_index()
             )
             grp["wpct"] = (grp["wins"] / grp["games"].clip(lower=1)).round(3)
-            grp["short"] = grp["team"].map(_code_to_short)
+            grp["short"] = grp["team"].map(_CODE_TO_SHORT)
             for _, row in grp.iterrows():
                 short = row["short"]
                 if not short:
@@ -255,9 +154,9 @@ def _load_game_context_cache() -> dict:
     except Exception:
         pass
 
-    # ── Umpire park averages (parquet fallback if CSV unavailable) ──────────
+    # ── Umpire park averages ────────────────────────────────────────────────
     try:
-        _gi_csv_path = _RETRO / "gameinfo.csv"
+        _gi_csv_path = _retro / "gameinfo.csv"
         if _gi_csv_path.exists():
             gi_csv = pd.read_csv(
                 _gi_csv_path,
@@ -265,7 +164,6 @@ def _load_game_context_cache() -> dict:
                 usecols=lambda c: c in {"gid", "hometeam", "vruns", "hruns", "season"},
             )
         else:
-            # Re-use the already-loaded parquet rather than reading it again.
             _needed = [
                 c for c in ("gid", "hometeam", "vruns", "hruns", "season") if c in _gi_raw.columns
             ]
@@ -283,14 +181,14 @@ def _load_game_context_cache() -> dict:
         )
         ump_park.columns = ["team", "avg_runs", "games"]
         ump_park = ump_park[ump_park["games"] >= 20]
-        ump_park["short"] = ump_park["team"].map(_code_to_short)
+        ump_park["short"] = ump_park["team"].map(_CODE_TO_SHORT)
         out["ump_park_avg"] = {
             r["short"]: round(r["avg_runs"], 2) for _, r in ump_park.iterrows() if r.get("short")
         }
     except Exception:
         pass
 
-    # ── Per-umpire derived stats from gameinfo.parquet ─────────────────────
+    # ── Per-umpire derived stats ────────────────────────────────────────────
     try:
         gi_ump = _gi_raw.copy()
         if "umphome" in gi_ump.columns:
@@ -343,7 +241,7 @@ def _load_game_context_cache() -> dict:
 
     # ── Bullpen IP per game from pitching.parquet ───────────────────────────
     try:
-        p = pd.read_parquet(_RETRO / "pitching.parquet")
+        p = pd.read_parquet(_retro / "pitching.parquet")
         p = p[p["p_gs"] != 1.0].copy()  # relief only
         p["season"] = pd.to_numeric(p["date"].astype(str).str[:4], errors="coerce")
         max_p = int(p["season"].dropna().max())
@@ -355,14 +253,14 @@ def _load_game_context_cache() -> dict:
             .reset_index()
         )
         bp["ip_pg"] = (bp["total_ip"] / bp["total_games"].clip(lower=1)).round(2)
-        bp["short"] = bp["team"].map(_code_to_short)
+        bp["short"] = bp["team"].map(_CODE_TO_SHORT)
         out["bullpen_ip_pg"] = {r["short"]: r["ip_pg"] for _, r in bp.iterrows() if r.get("short")}
     except Exception:
         pass
 
     # ── Platoon (% left-handed batters per team) from allplayers.parquet ───
     try:
-        ap = pd.read_parquet(_RETRO / "allplayers.parquet")
+        ap = pd.read_parquet(_retro / "allplayers.parquet")
         if "season" in ap.columns and "bat" in ap.columns and "team" in ap.columns:
             max_ap = int(ap["season"].dropna().max())
             ap = ap[ap["season"] >= max_ap - 1]
@@ -379,7 +277,7 @@ def _load_game_context_cache() -> dict:
                 )
                 .reset_index()
             )
-            plat["short"] = plat["team"].map(_code_to_short)
+            plat["short"] = plat["team"].map(_CODE_TO_SHORT)
             out["platoon"] = {
                 r["short"]: {"pct_left": r["pct_left"], "pct_right": r["pct_right"]}
                 for _, r in plat.iterrows()
@@ -391,13 +289,8 @@ def _load_game_context_cache() -> dict:
     return out
 
 
-@st.cache_data(show_spinner=False, ttl=1800)
-def _fetch_game_umpires(game_pk: int) -> dict:
-    """Fetch the umpire crew for a specific game via the MLB Stats API.
-
-    Returns a dict with keys: home_plate, first, second, third (str names).
-    Typically available 1–2 hours before first pitch.
-    """
+def fetch_game_umpires(game_pk: int) -> dict:
+    """Umpire crew for a game via the MLB Stats API (1–2h before first pitch)."""
     if not game_pk:
         return {}
     try:
@@ -423,27 +316,18 @@ def _fetch_game_umpires(game_pk: int) -> dict:
         return {}
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def _fetch_retrosheet_game_umpires(home_retro: str, away_retro: str, game_date: str) -> dict:
-    """Locate umpire IDs for a game from Retrosheet gameinfo.parquet.
-
-    home_retro / away_retro are short team names (e.g. 'Blue Jays').
-    game_date should be 'YYYY-MM-DD'.
-    Returns keys home_plate, first, second, third (strings), may be empty.
-    """
+def fetch_retrosheet_game_umpires(home_retro: str, away_retro: str, game_date: str) -> dict:
+    """Umpire IDs for a game from Retrosheet gameinfo.parquet (short names in)."""
     try:
         if not home_retro or not away_retro or not game_date:
             return {}
 
-        _RETRO = ROOT / "data_files" / "retrosheet"
-        gi = pd.read_parquet(_RETRO / "gameinfo.parquet")
+        _retro = ROOT / "data_files" / "retrosheet"
+        gi = pd.read_parquet(_retro / "gameinfo.parquet")
         if "date" not in gi.columns or "hometeam" not in gi.columns or "visteam" not in gi.columns:
             return {}
 
-        # Build short->code and code->short mappings from TEAM_NAMES
-        code_to_short = {k: v for k, v in TEAM_NAMES.items()}
-        short_to_code = {v: k for k, v in code_to_short.items()}
-
+        short_to_code = {v: k for k, v in _CODE_TO_SHORT.items()}
         home_code = short_to_code.get(home_retro)
         away_code = short_to_code.get(away_retro)
         if not home_code or not away_code:
@@ -480,20 +364,12 @@ def _fetch_retrosheet_game_umpires(home_retro: str, away_retro: str, game_date: 
         return {}
 
 
-def _lookup_ump_retro_id(name: str, ump_stats: dict) -> str | None:
-    """Fuzzy-match an umpire's full name to a Retrosheet ump ID.
-
-    Retrosheet IDs follow the pattern last(4)f(1)NNN, e.g. 'barrj901'.
-    We try exact ID first, then last4+first1 prefix, then just last4.
-    Returns the matched retro ID string, or None if no match found.
-    """
+def lookup_ump_retro_id(name: str, ump_stats: dict) -> str | None:
+    """Fuzzy-match an umpire's full name to a Retrosheet ump ID (last4f1NNN)."""
     if not name or not ump_stats:
         return None
-
-    # If caller already provided a valid retrosheet ID, accept it directly.
     if name in ump_stats:
         return name
-
     parts = name.lower().split()
     if len(parts) < 2:
         return None
@@ -509,9 +385,8 @@ def _lookup_ump_retro_id(name: str, ump_stats: dict) -> str | None:
     return None
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def _fetch_pitcher_throw_hand(pitcher_name: str) -> str:
-    """Return pitcher throwing hand: 'L', 'R', or '?' via statsapi."""
+def fetch_pitcher_throw_hand(pitcher_name: str) -> str:
+    """Pitcher throwing hand: 'L', 'R', or '?' via statsapi."""
     if not pitcher_name or pitcher_name.strip().upper() == "TBD":
         return "?"
     try:
@@ -526,9 +401,8 @@ def _fetch_pitcher_throw_hand(pitcher_name: str) -> str:
     return "?"
 
 
-@st.cache_data(show_spinner=False, ttl=1800)
-def _fetch_team_il_players(team_full_name: str) -> list[str]:
-    """Return list of IL player names for a team via statsapi injured list roster."""
+def fetch_team_il_players(team_full_name: str) -> list[str]:
+    """IL player names for a team via statsapi injured-list roster."""
     try:
         results = statsapi.lookup_team(team_full_name)
         if not results:
@@ -540,9 +414,8 @@ def _fetch_team_il_players(team_full_name: str) -> list[str]:
         return []
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def _fetch_team_rest_days(team_full_name: str) -> int | None:
-    """Return days since the team's last game (0 = back-to-back, None = unknown)."""
+def fetch_team_rest_days(team_full_name: str) -> int | None:
+    """Days since the team's last game (0 = back-to-back, None = unknown)."""
     try:
         results = statsapi.lookup_team(team_full_name)
         if not results:
@@ -567,15 +440,8 @@ def _fetch_team_rest_days(team_full_name: str) -> int | None:
         return None
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def _fetch_team_standings(season: int | None = None) -> dict[str, dict]:
-    """Current-season W/L records via the free MLB Stats API.
-
-    If the current season has no games played yet (Opening Day / pre-season),
-    falls back to the prior season's final standings so win-probability bars
-    show meaningful differentiation rather than a flat 58/42 for every game.
-    """
-    import datetime as _dt
+def fetch_team_standings(season: int | None = None) -> dict[str, dict]:
+    """Current-season W/L records via the free MLB Stats API (prior-season fallback)."""
 
     def _parse(raw_standings) -> dict[str, dict]:
         result: dict[str, dict] = {}
@@ -596,10 +462,9 @@ def _fetch_team_standings(season: int | None = None) -> dict[str, dict]:
         return result
 
     try:
-        cur_season = season or _dt.date.today().year
+        cur_season = season or datetime.date.today().year
         result = _parse(statsapi.standings_data(season=cur_season))
 
-        # If no team has won a game yet, fall back to prior season
         total_wins = sum(int(v["W"]) for v in result.values() if str(v.get("W", "—")).isdigit())
         if total_wins == 0 and season is None:
             prior = _parse(statsapi.standings_data(season=cur_season - 1))
@@ -611,8 +476,7 @@ def _fetch_team_standings(season: int | None = None) -> dict[str, dict]:
         return {}
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
-def _fetch_pitcher_stats(pitcher_name: str) -> dict:
+def fetch_pitcher_stats(pitcher_name: str) -> dict:
     """Season pitching stats for a named pitcher via the free MLB Stats API."""
     if not pitcher_name or pitcher_name.strip().upper() == "TBD":
         return {}
@@ -625,8 +489,7 @@ def _fetch_pitcher_stats(pitcher_name: str) -> dict:
         if not data or not data.get("stats"):
             return {}
         s = data["stats"][0]["stats"]
-        # Coerce every value to a string so the rendered Stat/Value dataframe
-        # has a uniform column type (pyarrow rejects mixed str/int objects).
+        # Coerce every value to a string so the exported JSON has uniform types.
         return {
             "W-L": f"{s.get('wins', '?')}-{s.get('losses', '?')}",
             "ERA": str(s.get("era", "—")),
@@ -642,22 +505,11 @@ def _fetch_pitcher_stats(pitcher_name: str) -> dict:
         return {}
 
 
-@st.cache_data(show_spinner=False, ttl=1800)
-def _fetch_espn_odds() -> list[dict]:
-    """
-    Fetch today's MLB odds from ESPN's public APIs.
-    1. Scoreboard (with date + limit=30) -> all events
-    2. Per-event odds from sports.core.api.espn.com (parallel)
-    Free, no key needed. Cached 30 min.
-    """
-    import datetime as _dt
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
-    import requests as _requests
-
-    today = _dt.date.today().strftime("%Y%m%d")
+def fetch_espn_odds() -> list[dict]:
+    """Today's MLB odds from ESPN's public APIs (scoreboard → per-event odds, parallel)."""
+    today = datetime.date.today().strftime("%Y%m%d")
     try:
-        resp = _requests.get(
+        resp = requests.get(
             f"https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard"
             f"?dates={today}&limit=30",
             timeout=10,
@@ -680,7 +532,7 @@ def _fetch_espn_odds() -> list[dict]:
                 (c["team"]["displayName"] for c in comp["competitors"] if c["homeAway"] == "away"),
                 "",
             )
-            odds_resp = _requests.get(
+            odds_resp = requests.get(
                 f"https://sports.core.api.espn.com/v2/sports/baseball/leagues/mlb"
                 f"/events/{eid}/competitions/{cid}/odds",
                 timeout=10,
@@ -717,188 +569,3 @@ def _fetch_espn_odds() -> list[dict]:
             if item:
                 result.append(item)
     return result
-
-
-@st.cache_data(show_spinner=False)
-def _load_precomputed() -> dict:
-    """Load all pre-computed aggregated datasets once at startup."""
-    gi = pd.read_parquet(ROOT / "data_files" / "retrosheet" / "gameinfo.parquet")
-
-    mc_ranking: pd.DataFrame | None = None
-    mc_trials: pd.DataFrame | None = None
-    if (PROCESSED / "mc_feature_ranking.csv").exists():
-        mc_ranking = pd.read_csv(PROCESSED / "mc_feature_ranking.csv")
-    if (PROCESSED / "mc_feature_trials.parquet").exists():
-        mc_trials = pd.read_parquet(PROCESSED / "mc_feature_trials.parquet")
-
-    savant_metrics: pd.DataFrame | None = None
-    savant_imps: pd.DataFrame | None = None
-    if (PROCESSED / "savant_model_metrics.parquet").exists():
-        savant_metrics = pd.read_parquet(PROCESSED / "savant_model_metrics.parquet")
-    if (PROCESSED / "savant_model_importances.parquet").exists():
-        savant_imps = pd.read_parquet(PROCESSED / "savant_model_importances.parquet")
-
-    return {
-        "gameinfo": gi,
-        "standings": pd.read_parquet(PROCESSED / "standings.parquet"),
-        "team_batting": pd.read_parquet(PROCESSED / "team_batting.parquet"),
-        "team_pitching": pd.read_parquet(PROCESSED / "team_pitching.parquet"),
-        "batting_leaders": pd.read_parquet(PROCESSED / "batting_leaders.parquet"),
-        "pitching_leaders": pd.read_parquet(PROCESSED / "pitching_leaders.parquet"),
-        "model_features": (
-            pd.read_parquet(PROCESSED / "model_features.parquet")
-            if (PROCESSED / "model_features.parquet").is_file()
-            else pd.DataFrame(columns=["season"])
-        ),
-        "mc_ranking": mc_ranking,
-        "mc_trials": mc_trials,
-        "savant_metrics": savant_metrics,
-        "savant_imps": savant_imps,
-    }
-
-
-def _load_model_results() -> dict | None:
-    """Legacy season-summary metrics lack as-of evidence and are quarantined.
-
-    New immutable research reports are rendered separately; promotion to the
-    active-model surface requires the registry and evaluation acceptance gate.
-    """
-    return None
-
-
-def _load_eval_backtests() -> dict | None:
-    """No executed or paper ROI is available without matching ledger evidence."""
-    return None
-
-
-# ─── Helpers ──────────────────────────────────────────────────────────────────
-
-
-def _kelly_fraction(prob: float, american_odds: int) -> float:
-    """Return the full-Kelly bet fraction."""
-    if american_odds >= 0:
-        decimal = american_odds / 100.0 + 1.0
-    else:
-        decimal = 100.0 / abs(american_odds) + 1.0
-    b = decimal - 1.0
-    q = 1.0 - prob
-    return max((b * prob - q) / b, 0.0)
-
-
-def get_dataframe_height(
-    df: pd.DataFrame,
-    row_height: int = 35,
-    header_height: int = 38,
-    padding: int = 2,
-    max_height: int = 600,
-) -> int:
-    """Calculate optimal Streamlit dataframe height in pixels."""
-    calculated = len(df) * row_height + header_height + padding
-    return min(calculated, max_height) if max_height else calculated
-
-
-def _american_to_implied_prob(american_odds: int) -> float:
-    """Convert American moneyline to implied probability (no vig removed)."""
-    if american_odds >= 0:
-        return 100.0 / (american_odds + 100.0)
-    return abs(american_odds) / (abs(american_odds) + 100.0)
-
-
-def _estimate_win_prob(home_full: str, away_full: str, live_standings: dict[str, dict]) -> float:
-    """
-    Quick logistic win-probability estimate from current-season W%.
-    Includes ~4% home-field advantage.
-    """
-
-    def _pct(name: str) -> float:
-        data = live_standings.get(name, {})
-        try:
-            val = data.get("pct", 0.500)
-            if isinstance(val, (int, float)):
-                return float(val) if float(val) > 0 else 0.500
-            return float(str(val).replace("—", "0.500") or "0.500")
-        except (ValueError, TypeError):
-            return 0.500
-
-    diff = _pct(home_full) - _pct(away_full) + 0.04
-    return max(0.10, min(0.90, 1.0 / (1.0 + math.exp(-diff * 8))))
-
-
-# ─── HTML Components ──────────────────────────────────────────────────────────
-
-
-def _prob_bar_html(home_prob: float, home: str, away: str) -> str:
-    """Inline HTML win-probability bar (no Plotly overhead)."""
-    hp = round(home_prob * 100)
-    ap = 100 - hp
-    return (
-        f'<div style="display:flex;height:22px;border-radius:6px;overflow:hidden;'
-        f'font-size:0.75rem;font-weight:600">'
-        f'<div style="width:{hp}%;background:{MLB_BLUE};color:white;display:flex;'
-        f'align-items:center;justify-content:center">{hp}%</div>'
-        f'<div style="width:{ap}%;background:{MLB_RED};color:white;display:flex;'
-        f'align-items:center;justify-content:center">{ap}%</div>'
-        f"</div>"
-        f'<div style="display:flex;justify-content:space-between;font-size:0.7rem;'
-        f'color:#888;margin-top:2px"><span>{home} (home)</span><span>{away} (away)</span></div>'
-    )
-
-
-def _conf_badge(tier: str) -> str:
-    c = CONF_COLORS.get(tier, "#6b7280")
-    return (
-        f'<span style="background:{c};color:white;padding:2px 10px;border-radius:10px;'
-        f'font-size:0.72rem;font-weight:700">{tier.upper()}</span>'
-    )
-
-
-# ─── Sidebar ──────────────────────────────────────────────────────────────────
-
-
-def render_sidebar(show_year_filter: bool = True) -> tuple[int, int]:
-    """
-    Render sidebar branding + optional year-range filter.
-    Returns (min_year, max_year).
-    """
-    with st.sidebar:
-        _logo = ROOT / "data_files" / "logo.png"
-        if _logo.exists():
-            col1, col2, col3 = st.columns([1, 2, 1])
-            with col2:
-                st.image(str(_logo), width=150)
-
-        if show_year_filter:
-            st.markdown("---")
-            st.header("Season Filters")
-            _cur_year = datetime.date.today().year
-            min_year, max_year = st.slider(
-                "Season range",
-                min_value=2020,
-                max_value=_cur_year,
-                value=(2020, _cur_year),
-                step=1,
-            )
-            st.caption(f"Using {min_year}–{max_year} regular-season games.")
-            return min_year, max_year
-
-    _cur_year = datetime.date.today().year
-    return 2020, _cur_year
-
-
-# ─── Session State ────────────────────────────────────────────────────────────
-
-
-def init_session_state(features_df: pd.DataFrame | None = None) -> None:
-    """Pre-populate session state from pre-computed results on first load."""
-    if st.session_state.get("model_evidence_view_version") != "asof_research_v1":
-        st.session_state["ml_results"] = None
-        st.session_state["eval_backtests"] = None
-        st.session_state["model_evidence_view_version"] = "asof_research_v1"
-    if "ml_results" not in st.session_state:
-        st.session_state["ml_results"] = _load_model_results()
-    if features_df is not None and "ml_feat_df" not in st.session_state:
-        st.session_state["ml_feat_df"] = features_df
-    if "eval_backtests" not in st.session_state:
-        st.session_state["eval_backtests"] = _load_eval_backtests()
-    if "schedule_selected_game" not in st.session_state:
-        st.session_state["schedule_selected_game"] = None
