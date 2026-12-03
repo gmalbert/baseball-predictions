@@ -1,9 +1,14 @@
-name: Nightly Static Site Data & Deploy
+name: Nightly Static Site Data Refresh
 
-# Converts the app's runtime data pulls into a static JSON bundle and deploys
-# the pure-React site to Cloudflare Pages. Nightly cadence; during the season
-# the export pulls the live schedule/odds/weather for the day, and off-season
-# the pulls return empty gracefully.
+# Converts the app's runtime data pulls into a static JSON bundle and pushes
+# it to the repo. Cloudflare Pages is connected to this repo via Git
+# integration, so the push itself triggers Cloudflare to pull from GitHub and
+# rebuild the site — no upload step and no Cloudflare secrets here.
+#
+# Nightly cadence; during the season the export pulls the live
+# schedule/odds/weather for the day, and off-season the pulls return empty
+# gracefully. The build validation step guards against pushing a data bundle
+# that would break the Cloudflare build.
 
 on:
   schedule:
@@ -13,11 +18,11 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: site-deploy
+  group: site-data
   cancel-in-progress: true
 
 jobs:
-  export-build-deploy:
+  export-and-push:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -36,25 +41,7 @@ jobs:
         env:
           ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
           THERUNDOWN_API_KEY: ${{ secrets.THERUNDOWN_API_KEY }}
-          STREAMLIT_LOGGER_LEVEL: error
         run: python scripts/export_static_site_data.py
-
-      - name: Commit refreshed site data
-        run: |
-          git config --local user.email "github-actions[bot]@users.noreply.github.com"
-          git config --local user.name  "github-actions[bot]"
-          git add site/public/data/
-          git diff --staged --quiet || git commit -m "chore: refresh static site data [skip ci]"
-          for attempt in 1 2 3; do
-            if git push; then
-              exit 0
-            fi
-            echo "Push raced with another writer; rebasing before retry ${attempt}/3..."
-            git pull --rebase origin "${GITHUB_REF_NAME}"
-          done
-          echo "Unable to push generated artifact after 3 attempts."
-          exit 1
-        continue-on-error: true
 
       - name: Set up Node
         uses: actions/setup-node@v6
@@ -67,14 +54,29 @@ jobs:
         working-directory: site
         run: npm ci
 
-      - name: Build site
+      # Validation gate: never push a data bundle that breaks the site build
+      # (Cloudflare will build from this commit).
+      - name: Build site (validation gate)
         working-directory: site
         run: npm run build
 
-      - name: Deploy to Cloudflare Pages
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=baseball-predictions
-          workingDirectory: site
+      # No [skip ci] here on purpose: the push is what Cloudflare Pages Git
+      # integration picks up to redeploy. ci.yml ignores data-only paths so
+      # this commit does not re-trigger the GitHub test suite.
+      - name: Commit and push refreshed site data
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name  "github-actions[bot]"
+          git add site/public/data/
+          git diff --staged --quiet && exit 0
+          git commit -m "chore: refresh static site data bundle"
+          for attempt in 1 2 3; do
+            if git push; then
+              exit 0
+            fi
+            echo "Push raced with another writer; rebasing before retry ${attempt}/3..."
+            git pull --rebase origin "${GITHUB_REF_NAME}"
+          done
+          echo "Unable to push generated artifact after 3 attempts."
+          exit 1
+        continue-on-error: true

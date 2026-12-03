@@ -4,6 +4,11 @@ on:
   pull_request:
   push:
     branches: [main]
+    # Nightly data-bundle commits (site/public/data) are excluded so the
+    # refresh workflow's push doesn't re-run the full suite; Cloudflare Pages
+    # picks those commits up for deployment instead.
+    paths-ignore:
+      - 'site/public/data/**'
 
 jobs:
   test:

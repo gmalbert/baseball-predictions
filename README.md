@@ -21,9 +21,10 @@ MLB betting analytics platform for daily wagering insights, model backtesting, a
   Run it locally with `python scripts/export_static_site_data.py` (add `--skip-live` offline).
 - **Nightly pipeline (`.github/workflows/`)**:
   - `ingestion.yml` (12:00 UTC) — Savant/current-season/reference refresh → precompute → models → picks
-  - `site-deploy.yml` (13:30 UTC) — export static JSON → commit → build the SPA → `wrangler pages deploy`
+  - `site-deploy.yml` (13:30 UTC) — export static JSON → validate build → commit;
+    the push triggers Cloudflare Pages (Git-connected) to pull from GitHub and publish
   - `weekly_mc.yml` (Mon 05:00 UTC) — Monte Carlo Savant feature research
-  - `ci.yml` — ruff/mypy/pytest plus a React `site` build job
+  - `ci.yml` — ruff/mypy/pytest plus a React `site` build job (data-only pushes excluded)
 - **No Streamlit anywhere**: the retired Streamlit app (`predictions.py`, `pages/`,
   `page_utils.py`) and its dependency were removed; the data pipeline
   (`retrosheet.py`, `src/ingestion/live_context.py`) is plain pandas/requests.
@@ -103,17 +104,30 @@ npm run build      # static bundle in site/dist/
 The site needs the data bundle first: `python scripts/export_static_site_data.py`
 (or `--skip-live` for an offline refresh from the committed parquets).
 
-### Deploying to Cloudflare Pages
+### Deploying to Cloudflare Pages (pulls from GitHub — no upload step)
 
-The nightly workflow deploys automatically. To wire it up once:
+Cloudflare Pages is connected to this repo via **Git integration**: every push
+to `main` — including the nightly data-bundle commit from
+`site-deploy.yml` — makes Cloudflare pull from GitHub, build the site, and
+publish it. Nothing is uploaded from CI and no Cloudflare secrets are needed
+in GitHub.
 
-1. Create the Pages project (one-time):
-   `npx wrangler pages project create baseball-predictions --production-branch main`
-2. Add repo secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`.
-3. `site-deploy.yml` runs nightly at 13:30 UTC (after ingestion) and on demand.
+One-time setup (Cloudflare dashboard → Workers & Pages → Create → Pages →
+**Connect to Git**):
 
-Alternatively connect the repo in the Cloudflare dashboard with build command
-`npm --prefix site run build` and output directory `site/dist`.
+1. Select the `gmalbert/baseball-predictions` repository.
+2. Production branch: `main` (preview branches build automatically).
+3. Build settings:
+   - Framework preset: **Vite**
+   - Root directory: `site`
+   - Build command: `npm ci && npm run build`
+   - Build output directory: `dist`
+4. Node version: pinned to 22 via `site/.node-version` (picked up
+   automatically; or set a `NODE_VERSION=22` project variable).
+
+After that, deploys happen on their own: code pushes build immediately, and
+the nightly workflow's data refresh commit (13:30 UTC) rebuilds the site with
+fresh data every day during the season.
 
 ### Python data pipeline
 

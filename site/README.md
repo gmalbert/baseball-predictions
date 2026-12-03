@@ -32,5 +32,9 @@ Regenerate the data bundle from the repo root:
 
 ## Deployment
 
-Cloudflare Pages (`wrangler pages deploy dist --project-name=baseball-predictions`),
-automated by `.github/workflows/site-deploy.yml` nightly at 13:30 UTC.
+Cloudflare Pages **Git integration** — the project is connected to the repo
+(production branch `main`, root directory `site`, build command
+`npm ci && npm run build`, output `dist`, Node pinned via `.node-version`).
+Every push to `main`, including the nightly data refresh pushed by
+`.github/workflows/site-deploy.yml` (13:30 UTC), is pulled from GitHub and
+rebuilt automatically — no upload step, no Cloudflare secrets in CI.
