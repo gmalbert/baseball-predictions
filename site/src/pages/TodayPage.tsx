@@ -112,6 +112,51 @@ function ScheduleList({ data, onSelect }: { data: TodayData; onSelect: (g: GameR
 
 /* ── Game detail view ──────────────────────────────────────────── */
 
+interface FormEntry {
+  date: string
+  RS: number
+  RA: number
+  W: number
+  roll_W: number
+}
+
+function FormBlock({ team, form, color }: { team: string; form: FormEntry[]; color: string }) {
+  return (
+    <div>
+      <strong>{team}</strong>
+      {form.length === 0 ? (
+        <p>
+          <small>No form data available.</small>
+        </p>
+      ) : (
+        <div>
+          <Plot
+            data={[{ x: form.map((r) => r.date), y: form.map((r) => r.roll_W), line: { color } }]}
+            layout={{
+              title: { text: `${team} — 10-game win rate`, font: CHART_FONT },
+              yaxis: { title: { text: 'Win rate (10g)' } },
+              shapes: [{ type: 'line', x0: 0, x1: 1, xref: 'paper', y0: 0.5, y1: 0.5, line: { dash: 'dot', color: 'gray' } }],
+              height: 250,
+              margin: { t: 30, b: 10, l: 40, r: 10 },
+              showlegend: false,
+              font: CHART_FONT,
+            }}
+          />
+          <DataTable
+            columns={['Date', 'R', 'RA', 'Result']}
+            rows={form.slice(-5).map((r) => [
+              new Date(r.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+              r.RS,
+              r.RA,
+              r.W ? '✔ W' : '✘ L',
+            ])}
+          />
+        </div>
+      )}
+    </div>
+  )
+}
+
 function GameDetail({ g, games, onBack }: { g: GameRecord; games: GameLogRow[]; onBack: () => void }) {
   const awayFull = g.away_name
   const homeFull = g.home_name
@@ -169,43 +214,6 @@ function GameDetail({ g, games, onBack }: { g: GameRecord; games: GameLogRow[]; 
     if (spThrows === 'L') return `${((1 - pctLeft) * 100).toFixed(0)}% RHB vs LHP`
     if (spThrows === 'R') return `${(pctLeft * 100).toFixed(0)}% LHB vs RHP`
     return '?'
-  }
-
-  function FormBlock({ team, form, color }: { team: string; form: GameLogRow extends never ? never : { date: string; RS: number; RA: number; W: number; roll_W: number }[]; color: string }) {
-    return (
-      <div>
-        <strong>{team}</strong>
-        {form.length === 0 ? (
-          <p>
-            <small>No form data available.</small>
-          </p>
-        ) : (
-          <div>
-            <Plot
-              data={[{ x: form.map((r) => r.date), y: form.map((r) => r.roll_W), line: { color } }]}
-              layout={{
-                title: { text: `${team} — 10-game win rate`, font: CHART_FONT },
-                yaxis: { title: { text: 'Win rate (10g)' } },
-                shapes: [{ type: 'line', x0: 0, x1: 1, xref: 'paper', y0: 0.5, y1: 0.5, line: { dash: 'dot', color: 'gray' } }],
-                height: 250,
-                margin: { t: 30, b: 10, l: 40, r: 10 },
-                showlegend: false,
-                font: CHART_FONT,
-              }}
-            />
-            <DataTable
-              columns={['Date', 'R', 'RA', 'Result']}
-              rows={form.slice(-5).map((r) => [
-                new Date(r.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-                r.RS,
-                r.RA,
-                r.W ? '✔ W' : '✘ L',
-              ])}
-            />
-          </div>
-        )}
-      </div>
-    )
   }
 
   return (
