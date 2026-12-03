@@ -388,7 +388,10 @@ def build_model_features(
     if any(supplied) and not all(supplied):
         raise ValueError("Provide games, result_facts and outcomes together")
     if not any(supplied):
-        directory = archive_root or Path(__file__).resolve().parents[2] / "data" / "archives" / "point_in_time"
+        directory = (
+            archive_root
+            or Path(__file__).resolve().parents[2] / "data" / "archives" / "point_in_time"
+        )
         names = ("games.parquet", "result_facts.parquet", "outcomes.parquet")
         if any(not (directory / name).is_file() for name in names):
             raise FileNotFoundError(
@@ -398,12 +401,18 @@ def build_model_features(
         games, result_facts, outcomes = (pd.read_parquet(directory / name) for name in names)
         quote_path = directory / "quotes.parquet"
         if quotes is None and quote_path.is_file():
-            quotes = [Quote.model_validate_json(payload) for payload in pd.read_parquet(quote_path).payload]
-    return build_point_in_time_matrix(games, result_facts, outcomes, quotes=quotes,
-                                     min_year=min_year, max_year=max_year)
+            quotes = [
+                Quote.model_validate_json(payload)
+                for payload in pd.read_parquet(quote_path).payload
+            ]
+    return build_point_in_time_matrix(
+        games, result_facts, outcomes, quotes=quotes, min_year=min_year, max_year=max_year
+    )
 
 
-def _build_retrospective_model_features(min_year: int = 2020, max_year: int = _CUR_YEAR) -> pd.DataFrame:
+def _build_retrospective_model_features(
+    min_year: int = 2020, max_year: int = _CUR_YEAR
+) -> pd.DataFrame:
     """Build the complete game-level feature matrix for ML models.
 
     One row per game. Includes:

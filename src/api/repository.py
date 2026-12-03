@@ -19,13 +19,25 @@ class ReleaseRepository:
         return self.view.games.to_dict("records") if self._matches(target_date) else []
 
     def snapshots(self, target_date: date) -> list[dict]:
-        return [row.model_dump(mode="json") for row in self.view.snapshots] if self._matches(target_date) else []
+        return (
+            [row.model_dump(mode="json") for row in self.view.snapshots]
+            if self._matches(target_date)
+            else []
+        )
 
     def predictions(self, target_date: date) -> list[dict]:
-        return [row.model_dump(mode="json") for row in self.view.predictions] if self._matches(target_date) else []
+        return (
+            [row.model_dump(mode="json") for row in self.view.predictions]
+            if self._matches(target_date)
+            else []
+        )
 
     def decisions(self, target_date: date) -> list[dict]:
-        return [row.model_dump(mode="json") for row in self.view.decisions] if self._matches(target_date) else []
+        return (
+            [row.model_dump(mode="json") for row in self.view.decisions]
+            if self._matches(target_date)
+            else []
+        )
 
     def opportunities(self, target_date: date) -> list[dict]:
         if not self._matches(target_date):
@@ -39,5 +51,9 @@ class ReleaseRepository:
     def health(self) -> dict:
         distributions = self.view.release.read_table("game_distributions.parquet")
         statuses = sorted(distributions.status.unique().tolist()) if not distributions.empty else []
-        return {"release_id": self.view.release.release_id, "target_date": self.view.target_date,
-                "forecast_states": statuses, "performance_status": "execution_ledger_unavailable"}
+        return {
+            "release_id": self.view.release.release_id,
+            "target_date": self.view.target_date,
+            "forecast_states": statuses,
+            "performance_status": "execution_ledger_unavailable",
+        }

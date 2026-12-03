@@ -28,12 +28,21 @@ class Policy:
     def __post_init__(self) -> None:
         if not self.version.strip():
             raise ValueError("Policy version must be nonempty")
-        for name in ("min_ev", "min_edge", "kelly_multiplier", "uncertainty_haircut", "max_bet_fraction"):
+        for name in (
+            "min_ev",
+            "min_edge",
+            "kelly_multiplier",
+            "uncertainty_haircut",
+            "max_bet_fraction",
+        ):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"Invalid policy parameter: {name}")
-        if (self.kelly_multiplier > 1 or self.max_bet_fraction > 1
-                or not 0 < self.uncertainty_haircut <= 1):
+        if (
+            self.kelly_multiplier > 1
+            or self.max_bet_fraction > 1
+            or not 0 < self.uncertainty_haircut <= 1
+        ):
             raise ValueError("Invalid policy risk fractions")
         if type(self.max_quote_age_seconds) is not int or self.max_quote_age_seconds < 0:
             raise ValueError("Quote age must be a nonnegative integer")
@@ -114,8 +123,14 @@ def evaluate(
     parameters = asdict(policy)
     policy_identity = json.dumps(parameters, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return Decision(
-        decision_id=stable_id("decision", prediction.prediction_id, quote.quote_id, decided_at,
-                              policy_identity, bankroll),
+        decision_id=stable_id(
+            "decision",
+            prediction.prediction_id,
+            quote.quote_id,
+            decided_at,
+            policy_identity,
+            bankroll,
+        ),
         prediction_id=prediction.prediction_id,
         quote_id=quote.quote_id,
         game_id=prediction.game_id,
