@@ -10,6 +10,7 @@ import pandas as pd
 
 EXPORT_COLUMNS = [
     "prediction_id",
+    "quote_id",
     "decision_id",
     "game_id",
     "game_date",
@@ -17,10 +18,13 @@ EXPORT_COLUMNS = [
     "selection",
     "bookmaker_id",
     "point",
+    "participant_id",
+    "ruleset_id",
     "price_decimal",
     "price_american",
     "quote_time",
     "probability",
+    "push_probability",
     "probability_low",
     "probability_high",
     "break_even_probability",

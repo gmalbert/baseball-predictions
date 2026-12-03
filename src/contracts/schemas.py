@@ -73,6 +73,7 @@ ODDS_QUOTE_SCHEMA = pa.schema(
         pa.field("action_rule", pa.string()),
         pa.field("raw_payload_hash", pa.string()),
         pa.field("ingestion_run_id", pa.string()),
+        pa.field("ruleset_id", pa.string()),
     ]
 )
 
@@ -91,6 +92,10 @@ PREDICTION_SCHEMA = pa.schema(
         pa.field("predicted_at", UTC, nullable=False),
         pa.field("feature_row_hash", pa.string(), nullable=False),
         pa.field("calibration_version", pa.string()),
+        pa.field("point", DECIMAL_POINT),
+        pa.field("participant_id", pa.string()),
+        pa.field("ruleset_id", pa.string()),
+        pa.field("push_probability", pa.float64()),
     ]
 )
 

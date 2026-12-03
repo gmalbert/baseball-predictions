@@ -17,6 +17,8 @@ from datetime import UTC, date, datetime
 import pandas as pd
 import requests
 
+from src.markets.pricing import coerce_american_price
+
 from .config import config
 
 BASE_URL = "https://therundown.io/api/v2"
@@ -152,7 +154,7 @@ def fetch_current_odds(
                             continue
 
                         price = price_obj["price"]
-                        if price == SENTINEL_OFF_BOARD:
+                        if price == SENTINEL_OFF_BOARD or coerce_american_price(price) is None:
                             continue
 
                         outcome_point = None
@@ -231,7 +233,11 @@ def get_consensus_line(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df.copy()
     work = df.copy()
-    work["decimal_price"] = work["outcome_price"].map(lambda value: american_to_decimal(int(value)))
+    work["outcome_price"] = work["outcome_price"].map(coerce_american_price)
+    work = work[work["outcome_price"].notna()].copy()
+    if work.empty:
+        return work
+    work["decimal_price"] = work["outcome_price"].map(american_to_decimal)
     work["implied_probability"] = 1.0 / work["decimal_price"]
     work["outcome_point"] = pd.to_numeric(work["outcome_point"], errors="coerce")
     # Groupby median on an all-null point column emits a NumPy warning; use a

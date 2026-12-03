@@ -20,7 +20,7 @@ class MarketProbabilities:
     push: float = 0.0
 
 
-def price_full_game(
+def _price_scores(
     distribution: ScoreDistribution,
     *,
     run_line: float = -1.5,
@@ -51,6 +51,18 @@ def price_full_game(
     }
 
 
+def price_full_game(
+    distribution: ScoreDistribution,
+    *,
+    run_line: float = -1.5,
+    total_line: float = 8.5,
+) -> dict[str, MarketProbabilities]:
+    """Price completed games; regulation ties are not moneyline pushes."""
+    if not distribution.final_game:
+        raise ValueError("Full-game pricing requires a completed final-game distribution")
+    return _price_scores(distribution, run_line=run_line, total_line=total_line)
+
+
 def first_five_distribution(
     away_full_game_rate: float,
     home_full_game_rate: float,
@@ -75,7 +87,9 @@ def price_first_five(
     run_line: float = -0.5,
     total_line: float = 4.5,
 ) -> dict[str, MarketProbabilities]:
-    priced = price_full_game(distribution, run_line=run_line, total_line=total_line)
+    if distribution.final_game:
+        raise ValueError("First-five pricing requires a regulation-period distribution")
+    priced = _price_scores(distribution, run_line=run_line, total_line=total_line)
     return {
         key.replace("full_game", "first_5"): MarketProbabilities(
             value.market_id.replace("full_game", "first_5"),

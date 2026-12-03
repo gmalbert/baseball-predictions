@@ -8,10 +8,9 @@ Data sources used:
     teamstats.csv  – per-game batting/pitching lines aggregated to season
     pitching.csv   – individual pitcher lines; p_gs==1 identifies the starter
 
-Important note on lookahead bias:
-    We join same-season team and pitcher stats (full-season aggregates).
-    This is intentional for a backtesting/analysis tool. A live-deployment
-    version would instead use expanding stats computed through game_date - 1.
+The active builder requires timestamped point-in-time archives. The private
+retrospective builder is retained only as an audit reference; its same-season
+aggregates and surrogate targets are not usable for forward evaluation.
 """
 
 from __future__ import annotations
@@ -224,7 +223,7 @@ MONEYLINE_FEATURES: list[str] = (
     _TEAM_FEATURES + _SP_FEATURES + _CONTEXT_FEATURES + _MATCHUP_FEATURES
 )
 
-SPREAD_FEATURES: list[str] = MONEYLINE_FEATURES  # same inputs, different target
+SPREAD_FEATURES: list[str] = MONEYLINE_FEATURES + ["home_point"]
 
 TOTALS_FEATURES: list[str] = (
     _TEAM_FEATURES
@@ -232,7 +231,7 @@ TOTALS_FEATURES: list[str] = (
     + _CONTEXT_FEATURES
     + _MATCHUP_FEATURES
     + _TOTALS_EXTRA
-    + ["exp_total"]
+    + ["exp_total", "total_line"]
 )
 
 ALL_FEATURE_COLS: list[str] = list(dict.fromkeys(TOTALS_FEATURES))  # deduplicated superset
@@ -250,7 +249,9 @@ def implied_probability(american_odds: int) -> float:
         +150  →  100 / (150 + 100)  = 0.400
         -110  →  110 / (110 + 100)  = 0.524
     """
-    if american_odds >= 0:
+    if american_odds == 0:
+        raise ValueError("American odds cannot be zero")
+    if american_odds > 0:
         return 100.0 / (american_odds + 100.0)
     else:
         return abs(american_odds) / (abs(american_odds) + 100.0)
@@ -258,7 +259,9 @@ def implied_probability(american_odds: int) -> float:
 
 def american_to_decimal(american_odds: int) -> float:
     """Convert American odds to decimal (European) odds."""
-    if american_odds >= 0:
+    if american_odds == 0:
+        raise ValueError("American odds cannot be zero")
+    if american_odds > 0:
         return (american_odds / 100.0) + 1.0
     else:
         return (100.0 / abs(american_odds)) + 1.0
@@ -361,7 +364,46 @@ def _load_sp_season_stats(min_year: int, max_year: int) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def build_model_features(min_year: int = 2020, max_year: int = _CUR_YEAR) -> pd.DataFrame:
+def build_model_features(
+    min_year: int = 2020,
+    max_year: int = _CUR_YEAR,
+    *,
+    archive_root: Path | None = None,
+    games: pd.DataFrame | None = None,
+    result_facts: pd.DataFrame | None = None,
+    outcomes: pd.DataFrame | None = None,
+    quotes=None,
+) -> pd.DataFrame:
+    """Build an as-of team-form benchmark, never a full-season summary join.
+
+    Archive files: games.parquet (real decision cutoffs), result_facts.parquet
+    (completion and availability timestamps), outcomes.parquet (labels only),
+    optional quotes.parquet (canonical Quote payloads). Missing quote history
+    leaves spread/totals targets unavailable and supplies no synthetic price.
+    """
+    from src.contracts.domain import Quote
+    from src.features.training_matrix import build_point_in_time_matrix
+
+    supplied = (games is not None, result_facts is not None, outcomes is not None)
+    if any(supplied) and not all(supplied):
+        raise ValueError("Provide games, result_facts and outcomes together")
+    if not any(supplied):
+        directory = archive_root or Path(__file__).resolve().parents[2] / "data" / "archives" / "point_in_time"
+        names = ("games.parquet", "result_facts.parquet", "outcomes.parquet")
+        if any(not (directory / name).is_file() for name in names):
+            raise FileNotFoundError(
+                f"Point-in-time archives are unavailable in {directory}. "
+                "Full-season Retrosheet summaries cannot substitute for observed history."
+            )
+        games, result_facts, outcomes = (pd.read_parquet(directory / name) for name in names)
+        quote_path = directory / "quotes.parquet"
+        if quotes is None and quote_path.is_file():
+            quotes = [Quote.model_validate_json(payload) for payload in pd.read_parquet(quote_path).payload]
+    return build_point_in_time_matrix(games, result_facts, outcomes, quotes=quotes,
+                                     min_year=min_year, max_year=max_year)
+
+
+def _build_retrospective_model_features(min_year: int = 2020, max_year: int = _CUR_YEAR) -> pd.DataFrame:
     """Build the complete game-level feature matrix for ML models.
 
     One row per game. Includes:

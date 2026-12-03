@@ -19,6 +19,7 @@ from page_utils import (
 )
 from retrosheet import load_gameinfo
 from src.evaluation.calibration import calibration_plot_data
+from src.ui.research import render_forward_report
 
 min_year, max_year = render_sidebar()
 
@@ -67,7 +68,9 @@ tab_feat, tab_models, tab_eval, tab_savant = st.tabs(
 # ── Betting Features ──────────────────────────────────────────────────────────
 with tab_feat:
     st.subheader("Engineered Betting Features")
-    st.markdown("Feature matrix built from season-level stats — designed as inputs for ML models.")
+    st.warning(
+        "This season-summary view is descriptive research. It contains hindsight and is excluded from forward model evaluation."
+    )
 
     all_standings = _pre["standings"]
     feat_season = st.selectbox(
@@ -249,21 +252,13 @@ with tab_feat:
 with tab_models:
     st.subheader("ML Betting Models")
     st.markdown(
-        """
-        Three XGBoost classifiers trained on **2020+ Retrosheet** game data.
-        All models use a **chronological train/test split** (no lookahead).
-
-        | Model | Target | Features |
-        |-------|--------|----------|
-        | **Moneyline** | P(home team wins) | Team stats, SP stats, weather |
-        | **Spread** | P(home covers −1.5) | Same as moneyline |
-        | **Over/Under** | P(total > expected) | Same + expected-total offset |
-        """
+        "Active-model evidence must identify the model, timestamped inputs, offered contract, "
+        "and independent forward evaluation. Legacy season-summary scores are withheld."
     )
 
     results = st.session_state["ml_results"]
     if results is None:
-        st.info("Pre-trained results not found. Run `scripts/train_models.py` to generate them.")
+        st.info("No promoted model evidence is available in this view.")
     else:
         _model_labels = {
             "moneyline": "🏆 Moneyline (P home win)",
@@ -499,8 +494,9 @@ with tab_eval:
             st.plotly_chart(fig, width="stretch")
     else:
         st.info(
-            "No evaluation data yet. Run `scripts/run_evaluation.py` or `scripts/train_models.py`."
+            "Execution-realistic performance is unavailable until matching decisions, prices, and settlements are recorded."
         )
+    render_forward_report(Path(__file__).resolve().parents[1])
 
 # ── Savant Research ───────────────────────────────────────────────────────────
 with tab_savant:

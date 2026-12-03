@@ -10,6 +10,9 @@ own ``source_max_observed_at`` watermark in the snapshot.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 from datetime import UTC, datetime
 from typing import Callable, ClassVar, Protocol
 
@@ -58,12 +61,16 @@ _FAMILY_WATERMARK = "source_max_observed_at"
 
 
 def _json_safe(value: object) -> float | int | str | bool | None:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     if value is None or isinstance(value, (bool, int, str, float)):
         return value
     if isinstance(value, pd.Timestamp):
         return value.isoformat()  # type: ignore[no-any-return]
     if hasattr(value, "item"):
         item = value.item()
+        if isinstance(item, float) and not math.isfinite(item):
+            return None
         if isinstance(item, (bool, int, float)):
             return item
         return str(item)
@@ -151,8 +158,6 @@ def build_game_snapshot_rows(
     rows = []
     for game in games.to_dict("records"):
         game_id = game["game_id"]
-        snapshot_id = stable_id("snapshot", game_id, as_of, snapshot_type, feature_set_version)
-        row_hash = stable_id("row", game_id, as_of, snapshot_type, feature_set_version)
         features: dict[str, float | int | str | bool | None] = {}
 
         lineup_row = lineup.loc[game_id] if game_id in lineup.index else None
@@ -213,6 +218,26 @@ def build_game_snapshot_rows(
             if mark:
                 watermarks[name] = mark
 
+        # Same game/cutoff can be rebuilt after a source correction. Identity
+        # includes the actual content so receipts distinguish those revisions.
+        row_hash = hashlib.sha256(
+            json.dumps(
+                {
+                    "game_id": game_id,
+                    "as_of_time": as_of.astimezone(UTC).isoformat(),
+                    "snapshot_type": snapshot_type,
+                    "feature_set_version": feature_set_version,
+                    "features": features,
+                    "source_watermarks": {
+                        key: value.isoformat() for key, value in watermarks.items()
+                    },
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+        snapshot_id = stable_id("snapshot", game_id, row_hash)
         rows.append(
             GameSnapshot(
                 snapshot_id=snapshot_id,

@@ -146,17 +146,43 @@ def walk_forward_backtest(
         test_window_games:    Number of games in test window.
         step_size:            Slide forward by this many games each iteration.
     """
+    if min(train_window_games, test_window_games, step_size) < 1 or step_size > test_window_games:
+        raise ValueError("Positive windows required; step_size cannot leave untested gaps")
+    if odds_col in {"total_line", "run_line", "home_point", "away_point"}:
+        raise ValueError("A handicap/total line is not an executable odds column")
     df = features_df.sort_values("date").reset_index(drop=True)
-    drop_cols = [target_col, "game_id", "date"]
+    if df["game_id"].duplicated().any():
+        raise ValueError("Legacy evaluation requires one row per game/positive selection")
+    # The probability and quoted price refer to the positive target selection.
+    # Do not choose its complement solely because P(positive) is below 0.5.
+    drop_cols = [
+        target_col,
+        "home_win",
+        "home_cover",
+        "went_over",
+        "game_id",
+        "date",
+        odds_col,
+    ]
     all_bets: list[BetResult] = []
+    evaluated_indices: set[int] = set()
 
     start = 0
-    while start + train_window_games + test_window_games <= len(df):
+    while start + train_window_games < len(df):
         train_end = start + train_window_games
-        test_end = train_end + test_window_games
+        test_end = min(train_end + test_window_games, len(df))
 
         train_df = df.iloc[start:train_end]
         test_df = df.iloc[train_end:test_end]
+        test_df = test_df.loc[~test_df.index.isin(evaluated_indices)]
+        if test_df.empty:
+            start += step_size
+            continue
+        first_test_day = pd.to_datetime(test_df["date"]).dt.normalize().min()
+        train_df = train_df[pd.to_datetime(train_df["date"]).dt.normalize() < first_test_day]
+        if train_df.empty:
+            raise ValueError("No strictly earlier training dates")
+        evaluated_indices.update(test_df.index)
 
         X_train = train_df.drop(columns=drop_cols, errors="ignore")
         y_train = train_df[target_col]
@@ -167,13 +193,19 @@ def walk_forward_backtest(
 
         for i, (idx, row) in enumerate(test_df.iterrows()):
             prob = float(probs[i])
+            if not np.isfinite(prob) or not 0 <= prob <= 1:
+                raise ValueError("Invalid forecast probability")
             raw_odds = row.get(odds_col)
             # Missing historical prices are ineligible, never synthetic -110.
             if pd.isna(raw_odds):
                 continue
-            odds = int(raw_odds)
-            if odds == 0:
+            try:
+                numeric_odds = float(raw_odds)
+            except (TypeError, ValueError):
                 continue
+            if not np.isfinite(numeric_odds) or not numeric_odds.is_integer() or numeric_odds == 0:
+                continue
+            odds = int(numeric_odds)
 
             # Edge = our probability minus market implied probability
             if odds < 0:
@@ -190,9 +222,12 @@ def walk_forward_backtest(
             if edge < min_edge or conf_score < min_confidence:
                 continue
 
+            if pd.isna(row[target_col]):
+                continue  # pushes/voids are not binary target losses
             actual = int(row[target_col])
-            predicted_pick = 1 if prob >= 0.5 else 0
-            result = "win" if actual == predicted_pick else "loss"
+            if actual not in {0, 1}:
+                raise ValueError("Legacy binary target must be 0/1 (push/void excluded)")
+            result = "win" if actual == 1 else "loss"
             profit = calculate_profit(odds, result)
 
             if conf_score >= 0.65:

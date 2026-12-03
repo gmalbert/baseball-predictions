@@ -108,6 +108,7 @@ class Quote(FrozenModel):
     game_id: str
     bookmaker_id: str
     market_id: str
+    ruleset_id: str = "mlb_full_game_v1"
     selection: Selection
     participant_id: str | None = None
     point: Decimal | None = None
@@ -134,6 +135,10 @@ class Quote(FrozenModel):
             _aware(self.source_updated_at, "source_updated_at")
         if self.price_american == 0:
             raise ValueError("American price cannot be zero")
+        if self.point is not None and not self.point.is_finite():
+            raise ValueError("Quote point must be finite")
+        if not self.ruleset_id.strip():
+            raise ValueError("Quote ruleset must be nonempty")
         return self
 
 
@@ -169,6 +174,10 @@ class Prediction(FrozenModel):
     model_run_id: str
     market_id: str
     selection: Selection
+    point: Decimal | None = None
+    participant_id: str | None = None
+    ruleset_id: str = "mlb_full_game_v1"
+    push_probability: float = Field(default=0.0, ge=0.0, le=1.0)
     probability_raw: float = Field(ge=0.0, le=1.0)
     probability: float = Field(ge=0.0, le=1.0)
     probability_low: float | None = Field(default=None, ge=0.0, le=1.0)
@@ -180,6 +189,14 @@ class Prediction(FrozenModel):
     @model_validator(mode="after")
     def validate_prediction(self) -> Prediction:
         _aware(self.predicted_at, "predicted_at")
+        if self.probability + self.push_probability > 1 + 1e-12:
+            raise ValueError("Win and push probability exceed one")
+        if self.market_id == "moneyline_full_game" and self.push_probability != 0:
+            raise ValueError("Completed full-game moneylines cannot have push mass")
+        if self.point is not None and not self.point.is_finite():
+            raise ValueError("Prediction point must be finite")
+        if not self.ruleset_id.strip():
+            raise ValueError("Prediction ruleset must be nonempty")
         if self.probability_low is not None and self.probability_low > self.probability:
             raise ValueError("probability_low cannot exceed probability")
         if self.probability_high is not None and self.probability_high < self.probability:
@@ -220,6 +237,7 @@ class Decision(FrozenModel):
     recommended_stake: Decimal = Field(ge=Decimal("0"))
     bankroll_before: Decimal = Field(ge=Decimal("0"))
     policy_version: str
+    policy_parameters: dict[str, Any] | None = None
     action: str
     reason_codes: tuple[str, ...] = ()
 

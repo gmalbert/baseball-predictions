@@ -126,15 +126,33 @@ READABLE_COLS: dict[str, str] = {
 # ─── Cached API / Data Loaders ────────────────────────────────────────────────
 
 
-@st.cache_data(show_spinner=False, ttl=3600)
 def _fetch_todays_schedule() -> list[dict]:
-    """Fetch today's MLB schedule via the MLB Stats API. Cached 1 hour."""
+    """Compatibility accessor; source state is available separately."""
+    from src.ui.components import baseball_date
+
+    return _fetch_schedule_state(baseball_date().isoformat())["games"]
+
+
+@st.cache_data(show_spinner=False, ttl=60)
+def _fetch_schedule_state(target_date: str) -> dict:
+    """Distinguish a valid empty schedule from provider unavailability."""
     try:
-        today = datetime.date.today().strftime("%Y-%m-%d")
-        games = statsapi.schedule(date=today)
-        return [g for g in games if g.get("game_type", "R") in ("R", "F", "D", "L", "W", "S")]
+        datetime.date.fromisoformat(target_date)
+        games = statsapi.schedule(date=target_date)
+        games = [g for g in games if g.get("game_type", "R") in ("R", "F", "D", "L", "W", "S")]
+        return {
+            "status": "available" if games else "empty",
+            "games": games,
+            "target_date": target_date,
+            "source": "MLB Stats API",
+        }
     except Exception:
-        return []
+        return {
+            "status": "unavailable",
+            "games": [],
+            "target_date": target_date,
+            "source": "MLB Stats API",
+        }
 
 
 @st.cache_data(show_spinner=False, ttl=86400)
@@ -727,7 +745,11 @@ def _load_precomputed() -> dict:
         "team_pitching": pd.read_parquet(PROCESSED / "team_pitching.parquet"),
         "batting_leaders": pd.read_parquet(PROCESSED / "batting_leaders.parquet"),
         "pitching_leaders": pd.read_parquet(PROCESSED / "pitching_leaders.parquet"),
-        "model_features": pd.read_parquet(PROCESSED / "model_features.parquet"),
+        "model_features": (
+            pd.read_parquet(PROCESSED / "model_features.parquet")
+            if (PROCESSED / "model_features.parquet").is_file()
+            else pd.DataFrame(columns=["season"])
+        ),
         "mc_ranking": mc_ranking,
         "mc_trials": mc_trials,
         "savant_metrics": savant_metrics,
@@ -735,76 +757,18 @@ def _load_precomputed() -> dict:
     }
 
 
-@st.cache_data(show_spinner=False)
 def _load_model_results() -> dict | None:
-    """Load pre-computed model training results from parquet files."""
-    try:
-        metrics_df = pd.read_parquet(PROCESSED / "model_metrics.parquet")
-        imps_df = pd.read_parquet(PROCESSED / "model_importances.parquet")
-        results = {}
-        for model_name in ["moneyline", "spread", "totals"]:
-            row = metrics_df[metrics_df["model"] == model_name].iloc[0]
-            test_df = pd.read_parquet(PROCESSED / f"{model_name}_test_df.parquet")
-            results[model_name] = {
-                "model": None,
-                "metrics": {
-                    "roc_auc": float(row["roc_auc"]),
-                    "accuracy": float(row["accuracy"]),
-                    "brier_score": float(row["brier_score"]),
-                    "log_loss": float(row["log_loss"]),
-                },
-                "importances": (
-                    imps_df[imps_df["model"] == model_name][["feature", "importance"]].reset_index(
-                        drop=True
-                    )
-                ),
-                "feature_cols": [],
-                "test_df": test_df,
-                "train_size": int(row["train_size"]),
-                "test_size": int(row["test_size"]),
-            }
-        return results
-    except FileNotFoundError:
-        return None
+    """Legacy season-summary metrics lack as-of evidence and are quarantined.
+
+    New immutable research reports are rendered separately; promotion to the
+    active-model surface requires the registry and evaluation acceptance gate.
+    """
+    return None
 
 
-@st.cache_data(show_spinner=False)
 def _load_eval_backtests() -> dict | None:
-    """Load BacktestResult objects from pre-computed parquet files."""
-    try:
-        from src.evaluation.backtester import BacktestResult, BetResult
-
-        bets_df = pd.read_parquet(PROCESSED / "backtest_bets.parquet")
-        summary_df = pd.read_parquet(PROCESSED / "backtest_summary.parquet")
-        backtests = {}
-        for model_name in ["moneyline", "totals"]:
-            subset = bets_df[bets_df["model_name"] == model_name]
-            s_row = summary_df[summary_df["model"] == model_name].iloc[0]
-            bets = [
-                BetResult(
-                    game_id=row.game_id,
-                    date=row.date,
-                    pick_type=row.pick_type,
-                    pick_value="",
-                    predicted_prob=float(row.predicted_prob),
-                    confidence_score=float(row.confidence_score),
-                    confidence=row.confidence,
-                    edge=float(row.edge),
-                    american_odds=int(row.american_odds),
-                    result=row.result,
-                    profit_units=float(row.profit_units),
-                )
-                for row in subset.itertuples(index=False)
-            ]
-            backtests[model_name] = BacktestResult(
-                model_name=model_name,
-                pick_type=str(s_row["pick_type"]),
-                period=str(s_row["period"]),
-                bets=bets,
-            )
-        return backtests
-    except FileNotFoundError:
-        return None
+    """No executed or paper ROI is available without matching ledger evidence."""
+    return None
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -926,6 +890,10 @@ def render_sidebar(show_year_filter: bool = True) -> tuple[int, int]:
 
 def init_session_state(features_df: pd.DataFrame | None = None) -> None:
     """Pre-populate session state from pre-computed results on first load."""
+    if st.session_state.get("model_evidence_view_version") != "asof_research_v1":
+        st.session_state["ml_results"] = None
+        st.session_state["eval_backtests"] = None
+        st.session_state["model_evidence_view_version"] = "asof_research_v1"
     if "ml_results" not in st.session_state:
         st.session_state["ml_results"] = _load_model_results()
     if features_df is not None and "ml_feat_df" not in st.session_state:

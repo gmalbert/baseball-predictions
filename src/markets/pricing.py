@@ -9,6 +9,22 @@ from math import isfinite, log
 from scipy.optimize import brentq
 
 
+def coerce_american_price(value: object) -> int | None:
+    """Return a valid integer American price, or ``None`` for a sentinel.
+
+    Odds providers use zero, fractional sentinels, empty strings, and nulls
+    for prices that are off the board.  Those values are not executable odds
+    and must be removed before any implied-probability or de-vig calculation.
+    """
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not isfinite(numeric) or numeric == 0 or not numeric.is_integer():
+        return None
+    return int(numeric)
+
+
 def american_to_decimal(price: int) -> float:
     if price == 0:
         raise ValueError("American price cannot be zero")

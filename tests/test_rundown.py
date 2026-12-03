@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from src.ingestion.odds import get_consensus_line as get_odds_consensus_line
 from src.ingestion.therundown import (
     SENTINEL_OFF_BOARD,
     fetch_current_odds,
@@ -352,6 +353,43 @@ def test_get_consensus_line_with_points():
 
     consensus = get_consensus_line(df)
     assert consensus.iloc[0]["median_point"] == -1.5
+
+
+@pytest.mark.parametrize("bad_price", [0, 0.0001, "", None])
+def test_get_consensus_line_drops_off_board_prices(bad_price):
+    """Provider sentinels must not abort consensus or become implied odds."""
+    df = pd.DataFrame(
+        [
+            {
+                "game_id": "g1",
+                "away_team": "A",
+                "home_team": "B",
+                "market": "h2h",
+                "outcome_name": "A",
+                "outcome_price": bad_price,
+                "outcome_point": None,
+                "bookmaker": "bad-book",
+                "fetched_at": "2026-07-10T12:00:00+00:00",
+            },
+            {
+                "game_id": "g1",
+                "away_team": "A",
+                "home_team": "B",
+                "market": "h2h",
+                "outcome_name": "A",
+                "outcome_price": -150,
+                "outcome_point": None,
+                "bookmaker": "good-book",
+                "fetched_at": "2026-07-10T12:00:00+00:00",
+            },
+        ]
+    )
+
+    for consensus_fn in (get_consensus_line, get_odds_consensus_line):
+        consensus = consensus_fn(df)
+        assert len(consensus) == 1
+        assert consensus.iloc[0]["median_price"] == -150
+        assert consensus.iloc[0]["num_books"] == 1
 
 
 # ── Tests: fallback behavior ─────────────────────────────────────────────

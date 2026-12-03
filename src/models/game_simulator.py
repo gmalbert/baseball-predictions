@@ -1,13 +1,4 @@
-"""Game simulator: PA-level outcome probabilities to one coherent score
-distribution for moneyline, run line, totals, team totals, and props.
-
-The simulator walks the ``PaState`` machine for both halves of each inning,
-drawing each PA's outcome from a per-PA outcome probability vector (from the
-trained per-PA model, or a fixed league-average mix).  Existing runners advance
-stochastically via a ``RunnerAdvancement`` model.  The result is a
-``ScoreDistribution`` whose moneyline/run-line/total probabilities are derived
-from the same joint distribution, so all markets are coherent by construction.
-"""
+"""Roster-aware PA simulation with explicit regulation and completed-game rules."""
 
 from __future__ import annotations
 
@@ -27,9 +18,6 @@ from src.models.plate_appearance import (
 from src.models.score_distribution import ScoreDistribution
 
 _OUTCOMES = list(PaOutcome)
-
-# League-average outcome mix (per-PA probabilities), used as the default when
-# no model probabilities are supplied.
 LEAGUE_AVERAGE_MIX = {
     PaOutcome.OUT: 0.624762,
     PaOutcome.STRIKEOUT: 0.071429,
@@ -43,25 +31,77 @@ LEAGUE_AVERAGE_MIX = {
 
 
 class OutcomeModel(Protocol):
-    """Per-PA outcome probability provider."""
-
     def outcome_probabilities(self, batter_id: str, pitcher_id: str, state: PaState) -> np.ndarray:
-        """Return a length-8 probability vector aligned to ``_OUTCOMES``."""
+        """Return an eight-outcome vector; state differential is batting-side lead."""
         ...
 
 
 class FixedOutcomeModel:
-    """Constant outcome mix, used for tests and as a baseline."""
+    """Neutral research/test baseline, never an actionable matchup forecast."""
 
     def __init__(self, mix: dict[PaOutcome, float] | None = None) -> None:
         selected = mix or {}
         self.mix = np.array([selected.get(outcome, 0.0) for outcome in _OUTCOMES], dtype=float)
-        total = float(self.mix.sum())
-        if not np.isclose(total, 1.0):
-            raise ValueError(f"Outcome mix must sum to one, got {total}")
+        if (
+            not np.isfinite(self.mix).all()
+            or np.any(self.mix < 0)
+            or not np.isclose(self.mix.sum(), 1.0)
+        ):
+            raise ValueError("Outcome mix must be nonnegative and sum to one")
 
     def outcome_probabilities(self, batter_id: str, pitcher_id: str, state: PaState) -> np.ndarray:
         return self.mix
+
+
+@dataclass(frozen=True)
+class GameRules:
+    regulation_innings: int = 9
+    automatic_runner: bool = True
+    max_extra_innings: int = 100
+    max_pa_per_half: int = 200
+    ruleset_id: str = "mlb_regular_2026"
+
+    def __post_init__(self) -> None:
+        if min(self.regulation_innings, self.max_pa_per_half) < 1 or self.max_extra_innings < 0:
+            raise ValueError("Invalid inning or PA limits")
+        if not self.ruleset_id:
+            raise ValueError("An explicit ruleset is required")
+
+
+@dataclass(frozen=True)
+class PitcherStint:
+    pitcher_id: str
+    # None is the unlimited last stint. Plans are hypothetical snapshot inputs.
+    max_batters: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.pitcher_id or (self.max_batters is not None and self.max_batters < 1):
+            raise ValueError("Invalid pitcher stint")
+
+
+@dataclass(frozen=True)
+class GameRoster:
+    away_lineup: tuple[str, ...]
+    home_lineup: tuple[str, ...]
+    away_pitchers: tuple[PitcherStint, ...]
+    home_pitchers: tuple[PitcherStint, ...]
+
+    def __post_init__(self) -> None:
+        for lineup in (self.away_lineup, self.home_lineup):
+            if len(lineup) != 9 or len(set(lineup)) != 9 or any(not p for p in lineup):
+                raise ValueError("Each lineup requires nine unique player IDs")
+        for plan in (self.away_pitchers, self.home_pitchers):
+            if not plan or plan[-1].max_batters is not None:
+                raise ValueError("Pitching plans require an unlimited final stint")
+            if any(stint.max_batters is None for stint in plan[:-1]):
+                raise ValueError("Only the final pitching stint may be unlimited")
+
+    def pitcher(self, *, home: bool, batters_faced: int) -> str:
+        for stint in self.home_pitchers if home else self.away_pitchers:
+            if stint.max_batters is None or batters_faced < stint.max_batters:
+                return stint.pitcher_id
+            batters_faced -= stint.max_batters
+        raise ValueError("Pitching plan exhausted")
 
 
 @dataclass(frozen=True)
@@ -70,10 +110,33 @@ class SimulatedGame:
     home_runs: int
     away_pa: int
     home_pa: int
+    innings: int = 9
+    final_game: bool = True
+
+
+class SimulationLimitError(RuntimeError):
+    """No completed result: do not silently discard this simulated game."""
 
 
 def _sample_outcome(rng: np.random.Generator, probabilities: np.ndarray) -> PaOutcome:
-    return _OUTCOMES[int(rng.choice(len(_OUTCOMES), p=probabilities))]
+    values = np.asarray(probabilities, dtype=float)
+    if (
+        values.shape != (len(_OUTCOMES),)
+        or not np.isfinite(values).all()
+        or np.any(values < 0)
+        or not np.isclose(values.sum(), 1.0)
+    ):
+        raise ValueError("Invalid PA probability vector")
+    return _OUTCOMES[int(rng.choice(len(_OUTCOMES), p=values / values.sum()))]
+
+
+def _baseline_roster() -> GameRoster:
+    return GameRoster(
+        tuple(f"baseline-away-{i}" for i in range(9)),
+        tuple(f"baseline-home-{i}" for i in range(9)),
+        (PitcherStint("baseline-away-pitcher"),),
+        (PitcherStint("baseline-home-pitcher"),),
+    )
 
 
 def _half_inning(
@@ -81,33 +144,37 @@ def _half_inning(
     rng: np.random.Generator,
     model: OutcomeModel,
     runner_advancement: RunnerAdvancement,
-    max_outs: int = 3,
+    roster: GameRoster,
+    home: bool,
+    inning: int,
+    batting_index: int,
+    score_diff: int,
+    rules: GameRules,
+    walkoff: bool,
+    automatic_runner: bool,
 ) -> tuple[int, int]:
-    """Simulate one half-inning; returns (runs, plate appearances)."""
-    state = PaState()
-    runs = 0
-    pa = 0
-    while state.outs < max_outs:
-        probabilities = model.outcome_probabilities("batter", "pitcher", state)
-        outcome = _sample_outcome(rng, probabilities)
+    """Return half-inning runs/PA; persist order, inning, pitcher and lead."""
+    state = PaState(inning=inning, score_diff=score_diff, on_2b=automatic_runner)
+    lineup = roster.home_lineup if home else roster.away_lineup
+    runs, pa = 0, 0
+    while state.outs < 3:
+        if pa >= rules.max_pa_per_half:
+            raise SimulationLimitError("Plate-appearance safety limit reached")
+        batter_id = lineup[(batting_index + pa) % 9]
+        pitcher_id = roster.pitcher(home=not home, batters_faced=batting_index + pa)
+        outcome = _sample_outcome(rng, model.outcome_probabilities(batter_id, pitcher_id, state))
         distribution = advance(state, outcome, runner_advancement)
-        # Sample the next state from the (stochastic) advancement distribution.
         states = list(distribution)
         weights = np.array([distribution[s] for s in states], dtype=float)
         next_state = states[int(rng.choice(len(states), p=weights))]
-        # Runs scored on the play = the increment the state machine recorded.
-        runs += next_state.score_diff
+        scored = next_state.score_diff - state.score_diff
         pa += 1
-        if next_state.outs >= max_outs:
-            break
-        state = PaState(
-            outs=next_state.outs,
-            on_1b=next_state.on_1b,
-            on_2b=next_state.on_2b,
-            on_3b=next_state.on_3b,
-            inning=state.inning,
-            score_diff=0,
-        )
+        if walkoff and score_diff + runs + scored > 0:
+            # OBR 7.01(g): non-HR games end at the winning run; homers count all runs.
+            runs += scored if outcome == PaOutcome.HOME_RUN else 1 - (score_diff + runs)
+            return runs, pa
+        runs += scored
+        state = next_state
     return runs, pa
 
 
@@ -117,32 +184,60 @@ def simulate_game(
     model: OutcomeModel,
     runner_advancement: RunnerAdvancement | None = None,
     max_innings: int = 9,
+    rules: GameRules | None = None,
+    roster: GameRoster | None = None,
+    final_game: bool = True,
 ) -> SimulatedGame:
-    """Simulate one game; walk-off and extra innings use the fixed 9-inning
-    grain and extra frames are drawn the same way (ties allowed in the raw
-    simulation; the distribution handles settlement)."""
+    """Play final scores or a fixed regulation period, where ties are allowed.
+
+    Explicit rules take precedence over the legacy regulation-length argument.
+    Missing rosters are allowed only for the fixed research baseline.
+    """
+    rules = rules or GameRules(regulation_innings=max_innings)
+    if roster is None:
+        if not isinstance(model, FixedOutcomeModel):
+            raise ValueError("A matchup outcome model requires a validated game roster")
+        roster = _baseline_roster()
     advancement = runner_advancement or SimpleRunnerAdvancement()
-    away_runs = 0
-    home_runs = 0
-    away_pa = 0
-    home_pa = 0
-    for inning in range(1, max_innings + 1):
-        away_runs_inning, away_pa_inning = _half_inning(
-            rng=rng, model=model, runner_advancement=advancement
+    away_runs = home_runs = away_pa = home_pa = 0
+    limit = rules.regulation_innings + (rules.max_extra_innings if final_game else 0)
+    for inning in range(1, limit + 1):
+        automatic = final_game and rules.automatic_runner and inning > rules.regulation_innings
+        runs, pa = _half_inning(
+            rng=rng,
+            model=model,
+            runner_advancement=advancement,
+            roster=roster,
+            home=False,
+            inning=inning,
+            batting_index=away_pa,
+            score_diff=away_runs - home_runs,
+            rules=rules,
+            walkoff=False,
+            automatic_runner=automatic,
         )
-        away_runs += away_runs_inning
-        away_pa += away_pa_inning
-        home_runs_inning, home_pa_inning = _half_inning(
-            rng=rng, model=model, runner_advancement=advancement
+        away_runs += runs
+        away_pa += pa
+        if final_game and inning >= rules.regulation_innings and home_runs > away_runs:
+            return SimulatedGame(away_runs, home_runs, away_pa, home_pa, inning, True)
+        runs, pa = _half_inning(
+            rng=rng,
+            model=model,
+            runner_advancement=advancement,
+            roster=roster,
+            home=True,
+            inning=inning,
+            batting_index=home_pa,
+            score_diff=home_runs - away_runs,
+            rules=rules,
+            walkoff=final_game and inning >= rules.regulation_innings,
+            automatic_runner=automatic,
         )
-        home_runs += home_runs_inning
-        home_pa += home_pa_inning
-    return SimulatedGame(
-        away_runs=away_runs,
-        home_runs=home_runs,
-        away_pa=away_pa,
-        home_pa=home_pa,
-    )
+        home_runs += runs
+        home_pa += pa
+        if inning >= rules.regulation_innings and (not final_game or home_runs != away_runs):
+            return SimulatedGame(away_runs, home_runs, away_pa, home_pa, inning, final_game)
+    raise SimulationLimitError("Extra-inning safety limit reached without a final result")
 
 
 def simulate_score_distribution(
@@ -152,27 +247,36 @@ def simulate_score_distribution(
     runner_advancement: RunnerAdvancement | None = None,
     seed: int = 42,
     max_runs: int = MAX_RUNS,
+    roster: GameRoster | None = None,
+    rules: GameRules | None = None,
+    final_game: bool = True,
 ) -> ScoreDistribution:
-    """Monte Carlo the full game and return a coherent ``ScoreDistribution``.
-
-    The matrix is clipped to ``max_runs`` per side; the tail probability is
-    folded into the final cell so the matrix still sums to one.
-    """
+    """Retain actual sampled scores; no clipping, discarded ties or redistribution."""
+    if n_simulations < 1 or max_runs < 1:
+        raise ValueError("Simulation count and initial matrix size must be positive")
     rng = np.random.default_rng(seed)
-    matrix = np.zeros((max_runs, max_runs), dtype=float)
-    for _ in range(n_simulations):
-        game = simulate_game(rng=rng, model=model, runner_advancement=runner_advancement)
-        away = min(game.away_runs, max_runs - 1)
-        home = min(game.home_runs, max_runs - 1)
-        matrix[away, home] += 1.0
-    matrix /= matrix.sum()
-    return ScoreDistribution(matrix)
+    scores = [
+        simulate_game(
+            rng=rng,
+            model=model,
+            runner_advancement=runner_advancement,
+            roster=roster,
+            rules=rules,
+            final_game=final_game,
+        )
+        for _ in range(n_simulations)
+    ]
+    size = max(max_runs, 1 + max(max(g.away_runs, g.home_runs) for g in scores))
+    matrix = np.zeros((size, size), dtype=float)
+    for game in scores:
+        matrix[game.away_runs, game.home_runs] += 1
+    return ScoreDistribution(matrix / n_simulations, final_game=final_game)
 
 
 def outcome_mix_from_frame(frame: np.ndarray) -> dict[PaOutcome, float]:
-    """Convert a model probability vector (or empirical count vector) to an
-    outcome mix dict aligned to ``_OUTCOMES``."""
     values = np.asarray(frame, dtype=float)
+    if values.shape != (len(_OUTCOMES),) or not np.isfinite(values).all() or np.any(values < 0):
+        raise ValueError("Outcome vector must have eight finite nonnegative values")
     total = values.sum()
     if total <= 0:
         raise ValueError("Outcome mix cannot be empty")

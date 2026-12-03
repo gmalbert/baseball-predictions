@@ -64,6 +64,7 @@ def test_export_normalizes_pipeline_csv_fields(tmp_path, monkeypatch):
                 "pick_value": "Home -1.5",
                 "confidence_score": 0.72,
                 "edge": 0.08,
+                "odds": 0,
                 "date": "2026-07-22",
                 "source": "morning",
             }
@@ -90,6 +91,28 @@ def test_export_normalizes_pipeline_csv_fields(tmp_path, monkeypatch):
     assert payload["bets"][0]["bet_type"] == "Spread"
     assert payload["bets"][0]["pick"] == "Home -1.5"
     assert payload["bets"][0]["confidence"] == 0.72
+    assert payload["bets"][0]["odds"] is None
+
+
+def test_format_picks_treats_zero_odds_as_unavailable():
+    predictions = pd.DataFrame(
+        [
+            {
+                "game_id": "g1",
+                "away_team": "Away",
+                "home_team": "Home",
+                "pick": "Home",
+                "pick_prob": 0.65,
+                "edge": 0.05,
+                "price_american": 0,
+            }
+        ]
+    )
+
+    picks = daily_pipeline._format_picks(predictions, "underdog")
+
+    assert picks[0]["odds"] is None
+    assert picks[0]["expected_value"] is None
 
 
 def test_live_feature_builder_matches_model_schema(tmp_path, monkeypatch):

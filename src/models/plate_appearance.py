@@ -59,7 +59,7 @@ class PaState:
     on_2b: bool = False
     on_3b: bool = False
     inning: int = 1
-    score_diff: int = 0  # home - away; away-team PA sees the negative.
+    score_diff: int = 0  # Batting-side lead over its opponent before this PA.
 
     def __post_init__(self) -> None:
         if not 0 <= self.outs <= 3:
@@ -77,18 +77,18 @@ class PaState:
         A runner on first reaches third on a two-base advance, scores on three,
         etc.  Runners already on base never move backward.
         """
-        on_1b = self.on_1b and bases < 1
-        on_2b = (self.on_1b and bases >= 1 and bases < 2) or (self.on_2b and bases < 2)
-        on_3b = (
-            (self.on_1b and bases >= 2 and bases < 3)
-            or (self.on_2b and bases >= 2 and bases < 3)
-            or (self.on_3b and bases < 3)
-        )
+        if not isinstance(bases, int) or not 0 <= bases <= 4:
+            raise ValueError("Runner advance must be 0..4 bases")
+        occupied = {
+            start + bases
+            for start, present in enumerate((self.on_1b, self.on_2b, self.on_3b), start=1)
+            if present and start + bases < 4
+        }
         return PaState(
             outs=self.outs,
-            on_1b=on_1b,
-            on_2b=on_2b,
-            on_3b=on_3b,
+            on_1b=1 in occupied,
+            on_2b=2 in occupied,
+            on_3b=3 in occupied,
             inning=self.inning,
             score_diff=self.score_diff,
         )
@@ -127,6 +127,8 @@ def advance(
     (``OUTCOME_BASES`` third element) is used.  When a state is terminal (third
     out), it is returned as-is: the inning-half boundary is the simulator's job.
     """
+    if state.outs == 3:
+        return {state: 1.0}
     if outcome in (PaOutcome.OUT, PaOutcome.STRIKEOUT):
         return {state.with_out(): 1.0}
 
@@ -134,19 +136,22 @@ def advance(
 
     # Walks/HBP force runners; hits do not.
     if outcome in (PaOutcome.WALK, PaOutcome.HBP):
-        forced = state.on_1b
-        advanced = state.with_runner_advance(1)
         advanced = PaState(
-            outs=advanced.outs,
+            outs=state.outs,
             on_1b=True,
-            on_2b=advanced.on_2b or (state.on_1b and forced),
-            on_3b=advanced.on_3b or (state.on_2b and state.on_1b and forced),
-            inning=advanced.inning,
-            score_diff=advanced.score_diff,
+            on_2b=state.on_2b or state.on_1b,
+            on_3b=state.on_3b or (state.on_2b and state.on_1b),
+            inning=state.inning,
+            score_diff=state.score_diff + int(state.on_1b and state.on_2b and state.on_3b),
         )
         return {advanced: 1.0}
 
-    advancement = runner_model.advancement(state, outcome) if runner_model else None
+    # A home run scores every runner; it cannot be a held-runner transition.
+    advancement = (
+        runner_model.advancement(state, outcome)
+        if runner_model and outcome != PaOutcome.HOME_RUN
+        else None
+    )
     if advancement is None:
         next_state = state.with_runner_advance(default_advance)
         next_state = PaState(
@@ -162,7 +167,13 @@ def advance(
         return {next_state: 1.0}
 
     distribution: dict[PaState, float] = {}
+    if any(not np.isfinite(p) or p < 0 for p in advancement.values()) or not np.isclose(
+        sum(advancement.values()), 1.0
+    ):
+        raise ValueError("Runner advancement probabilities must sum to one")
     for bases, probability in advancement.items():
+        # Existing runners cannot finish on the batter's awarded base.
+        bases = max(bases, batter_bases)
         next_state = state.with_runner_advance(bases)
         next_state = PaState(
             outs=next_state.outs,
