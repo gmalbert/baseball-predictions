@@ -224,3 +224,7 @@ __marimo__/
 
 baseball-predictions.code-workspace
 .commandcode/
+
+# Timestamped training inputs and local research outputs are not Git/LFS data.
+/data/archives/
+/data/evaluation/

@@ -1,62 +1,92 @@
-name: Weekly Monte Carlo + Savant Model Rebuild
+name: Weekly MLB Point-in-Time Model Evaluation
 
-# Runs every Monday at 05:00 UTC — after the weekend games settle but before
-# the US day begins. Also triggerable manually via workflow_dispatch.
+# Do not schedule during the winter. MLB's calendar gate below also excludes
+# spring training and any October/November dates after the postseason.
 on:
   schedule:
-    - cron: '0 5 * * 1'
+    - cron: '0 5 * 3-11 1'
   workflow_dispatch: {}
 
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-mlb-eval-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  rebuild:
+  preflight:
     runs-on: ubuntu-latest
-
-    env:
-      # Suppress "No runtime found, using MemoryCacheStorageManager" noise in CI
-      STREAMLIT_LOGGER_LEVEL: error
-
+    outputs:
+      ready: ${{ steps.inputs.outputs.ready }}
     steps:
       - uses: actions/checkout@v6
         with:
-          # Need full history so git push works cleanly
-          fetch-depth: 0
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v6
+          persist-credentials: false
+      - uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
-
-      - name: Install dependencies
+          python-version: '3.12'
+      - name: Check MLB calendar
+        id: season
+        run: python scripts/weekly_rebuild_inputs.py season --github-output "$GITHUB_OUTPUT"
+      - name: Check archive configuration
+        id: inputs
+        env:
+          IN_SEASON: ${{ steps.season.outputs.in_season }}
+          ARCHIVE_TAG: ${{ vars.MLB_PIT_ARCHIVE_TAG }}
+          ARCHIVE_SHA256: ${{ vars.MLB_PIT_ARCHIVE_SHA256 }}
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          if [[ "$IN_SEASON" != true ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipped: outside MLB regular season and postseason." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ -z "$ARCHIVE_TAG" || -z "$ARCHIVE_SHA256" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Blocked: configure the verified point-in-time archive release tag and SHA-256." >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::MLB_PIT_ARCHIVE_TAG and MLB_PIT_ARCHIVE_SHA256 are required. No model was trained."
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
+          elif [[ ! "$ARCHIVE_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ || ! "$ARCHIVE_SHA256" =~ ^[[:xdigit:]]{64}$ ]]; then
+            echo "::error::Invalid archive tag or SHA-256."
+            exit 1
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Download Savant leaderboards
-        # The historical 2020–2025 CSVs are versioned with the repository.
-        # The downloader reuses them, so scheduled rebuilds do not depend on
-        # Baseball Savant being available from GitHub-hosted runners.
-        run: python scripts/fetch_savant_leaderboards.py
-
-      - name: Run Monte Carlo feature selection (1 000 trials)
-        run: python scripts/monte_carlo_features.py --trials 1000
-
-      - name: Build Savant-enriched models (top 8 bat + 6 pit)
-        run: python scripts/build_savant_model.py --n-bat 8 --n-pit 6
-
-      - name: Commit updated artifacts
+  evaluate:
+    needs: preflight
+    if: needs.preflight.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Restore pinned point-in-time archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_TAG: ${{ vars.MLB_PIT_ARCHIVE_TAG }}
+          ARCHIVE_SHA256: ${{ vars.MLB_PIT_ARCHIVE_SHA256 }}
+        shell: bash
         run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add \
-            data_files/processed/mc_feature_ranking.csv \
-            data_files/processed/mc_feature_trials.parquet \
-            data_files/processed/savant_model_metrics.parquet \
-            data_files/processed/savant_model_importances.parquet \
-            data_files/processed/moneyline_savant_test_df.parquet \
-            data_files/processed/spread_savant_test_df.parquet \
-            data_files/processed/totals_savant_test_df.parquet \
-            -f models/  # force-add models even if globally ignored
-          # Only commit when something actually changed
-          git diff --cached --quiet || \
-            git commit -m "chore: weekly MC + Savant model rebuild [skip ci]"
-          git push
+          bundle="$RUNNER_TEMP/mlb-point-in-time.zip"
+          gh release download "$ARCHIVE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern mlb-point-in-time.zip --output "$bundle"
+          python scripts/weekly_rebuild_inputs.py restore "$bundle" \
+            data/archives/point_in_time --sha256 "$ARCHIVE_SHA256"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --locked --no-dev
+      - name: Train and evaluate archive-backed research models
+        run: |
+          uv run --locked --no-dev python scripts/run_evaluation.py \
+            --source-commit "$GITHUB_SHA" --output-root "$RUNNER_TEMP/mlb-evaluation"
+      - name: Save research artifacts without changing production
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlb-point-in-time-evaluation
+          path: ${{ runner.temp }}/mlb-evaluation/
+          if-no-files-found: error
