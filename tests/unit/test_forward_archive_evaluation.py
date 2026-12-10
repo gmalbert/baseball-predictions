@@ -1,7 +1,9 @@
 from datetime import timedelta
+from zipfile import ZipFile
 
 import pandas as pd
 
+from scripts.weekly_rebuild_inputs import restore_archive, sha256_file
 from src.evaluation.forward import evaluate_archive
 from src.pipelines.releases import current_release
 
@@ -34,9 +36,15 @@ def test_archive_evaluation_reports_real_holdout_without_profit_or_promotion(tmp
             )
     for name, records in (("games", games), ("result_facts", facts), ("outcomes", outcomes)):
         pd.DataFrame(records).to_parquet(archive / f"{name}.parquet", index=False)
+    bundle = tmp_path / "archive.zip"
+    with ZipFile(bundle, "w") as zip_file:
+        for parquet in archive.glob("*.parquet"):
+            zip_file.write(parquet, arcname=parquet.name)
+    restored = tmp_path / "restored"
+    restore_archive(bundle, restored, sha256_file(bundle))
     output = tmp_path / "evaluation"
     report = evaluate_archive(
-        archive_root=archive,
+        archive_root=restored,
         output_root=output,
         source_commit="synthetic_fixture",
         min_year=2026,

@@ -23,7 +23,7 @@ MLB betting analytics platform for daily wagering insights, model backtesting, a
   - `ingestion.yml` (12:00 UTC) — Savant/current-season/reference refresh → precompute → models → picks
   - `site-deploy.yml` (13:30 UTC) — export static JSON → validate build → commit;
     the push triggers Cloudflare Pages (Git-connected) to pull from GitHub and publish
-  - `weekly_mc.yml` (Mon 05:00 UTC) — Monte Carlo Savant feature research
+  - `weekly_mc.yml` (Mon 05:00 UTC) — in-season point-in-time model evaluation ([archive setup](#weekly-mlb-model-evaluation))
   - `ci.yml` — ruff/mypy/pytest plus a React `site` build job (data-only pushes excluded)
 - **No Streamlit anywhere**: the retired Streamlit app (`predictions.py`, `pages/`,
   `page_utils.py`) and its dependency were removed; the data pipeline
@@ -160,3 +160,29 @@ For questions or feature requests, create an issue in GitHub with:
 - Sample game/date and your expected picker outcome
 - Actual vs predicted output in the app
 
+
+### Weekly MLB model evaluation
+
+The weekly job runs only from MLB's regular-season opener through the last day
+of the postseason, using the MLB calendar and the New York date. It will not
+rebuild during spring training or the offseason. Legacy whole-season Savant
+scripts are not scheduled: their same-season aggregates include information
+not available before historical games.
+
+To enable training, attach a **real timestamped** bundle named
+`mlb-point-in-time.zip` to a release in this repository and set the Actions
+repository variables `MLB_PIT_ARCHIVE_TAG` (release tag) and
+`MLB_PIT_ARCHIVE_SHA256` (SHA-256 of the ZIP). The ZIP must contain
+`games.parquet` (actual decision cutoffs), `result_facts.parquet` (completion and
+availability timestamps), and `outcomes.parquet` (final labels) at its root.
+Optional `quotes.parquet` supplies original observed offers for run-line and
+totals evaluation. Without those offers those markets are reported unavailable.
+Required field definitions are in `src/features/training_matrix.py` and
+`src/features/team_history.py`. Do not substitute retrospective summaries or
+guess timestamps. Use snapshots you are authorized to store in the repository's
+release assets.
+
+An unconfigured scheduled run reports a skip; an unconfigured in-season manual
+run fails with the setup instructions. Invalid data or a bad checksum fails
+closed. A valid run uploads research-only results and never replaces the
+published models. Existing site data and other refreshes are unchanged.
